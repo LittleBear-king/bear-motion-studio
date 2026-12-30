@@ -65,3 +65,72 @@ GNM_PYTHON="${GNM_PYTHON:-$HOME/Work/gnm/GNM/.venv/bin/python}"
 - [GNM 论文](https://arxiv.org/abs/2607.23687)（项目和模型为 Apache 2.0），[GNM Head](https://google.github.io/GNM/head/)。
 - [Mitsuba OptiX 降噪](https://mitsuba.readthedocs.io/en/stable/generated/api/mitsuba_films_and_image_blocks.html)。
 - [MediaPipe Face Landmarker 官方代码](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/tasks/python/vision/face_landmarker.py)（以后接入有授权的视频；当前未接入）。
+
+## 第二阶段：统一人物与中文语音制作线（2026-12-30）
+
+当前新增的是可运行的**数字人制作底座**，不是对“电影级真实感”的无条件保证。统一采用 Google GNM Body v4 Preview 的虚构平均人体，不拼接不同身份的头与身体。官方数据为 37,105 顶点、74,000 三角面、64 个控制关节，另有 24 个程序化摆扭辅助关节；模型没有训练过的姿态修正器，复杂姿势仍需检查变形。
+
+```mermaid
+flowchart TD
+ T["中文台词"] --> K["Kokoro 本地神经 TTS"]
+ K --> W["WAV + 模型预测 token 时长"]
+ W --> V["音素类别 / 视素权重"]
+ V --> O["OpenXR 68 → GNM PCA 383"]
+ M["关键帧 / 命名关节姿势"] --> B["GNM Body 同一全身与脸"]
+ O --> B
+ B --> A["烘焙网格序列"]
+ A --> H["发丝根点随动 / 分区材质"]
+ H --> C["Blender Cycles OptiX"]
+ C --> F["同帧时钟镜头合成 + FFmpeg"]
+ W --> F
+```
+
+### 已搭建的部件
+
+- `scripts/speech_cues.py`：eSpeak NG 同一次合成产生 PCM 和原生音素事件，用于英文/时间对齐基础测试。没有把英文机器语音说成真人。
+- `scripts/kokoro_cues.py`：Kokoro 82M v1.1 zh，官方模型 SHA-256 核验；输出 24kHz WAV 和每 token 25ms 时长模型预测。语音区间不是外部真实录音中已测得的音素边界。
+- `scripts/visemes.py`：IPA、Kokoro 中文注音和特殊韵母映射到 OpenXR 表情。闭唇、圆唇、开口、齿唇、静音显式区分；以同一时间轴读取，短混合避免硬切；映射权重仍是美术初值。
+- `scripts/prepare_character.py`：用官方 OpenXR→PCA 正则转换器，并核对头部与 Body 的表达维度顺序，生成整身的同一身份网格序列、原始表达权重、64 关节轴角及材质区分。身体动作是独立关键帧表演（站立手势），不是动作捕捉或物理步态。
+- `scripts/blender_character.py`：真实 Blender 4.5 LTS Cycles OptiX，程序化皮肤分区基础色、次表面散射、粗糙度和微凸纹；独立口唇/眼球角膜/眼白/虹膜/牙龈/牙齿/舌头材质；按真实头皮网格面积采样发丝，发根以三角面重心权重随网格运动；发型和眉毛为原创程序化艺术资产。衣着包含贴身技术服材质及单独领口几何，未做布料解算。保存可在 Blender 打开的肖像和全身单帧场景；动画由缓存和脚本逐帧重建。
+- `scripts/run-cinematic.sh`：自同一语音输入及人物缓存生成全身/近景连续帧，检查无重复、无缺帧后合成 H.264/AAC 并完整解码。
+- `scripts/setup-cinematic.sh`：项目级依赖安装、GNM 固定源提交和三份官方模型权重校验。Tree 已分别安装验证这些关键版本；此从零安装脚本语法已检查，尚未在一台全新机器端到端复验。
+
+### 本机使用
+
+现有 Tree 首次已准备好独立虚拟环境与权重，可直接执行：
+```bash
+./scripts/run-cinematic.sh
+# 结果：output/cinematic-zh/film.mp4
+# 更高质量可自行选取分辨率/采样（先测显存与时间）
+SIZE=1920 SAMPLES=96 OUT=output/cinematic-hq ./scripts/run-cinematic.sh
+```
+
+如需其他机器安装（模型权重和环境会占用数 GB；不提交这些文件）：
+```bash
+./scripts/setup-cinematic.sh
+export GNM_PYTHON="$PWD/.gnm-venv/bin/python"
+export GNM_HEAD="$PWD/assets/models/gnm_head.npz"
+export GNM_OPENXR="$PWD/assets/models/gnm_openxr_head.npz"
+export FFMPEG="$("$GNM_PYTHON" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+./scripts/run-cinematic.sh
+```
+
+同一角色高采样单帧：
+```bash
+.blender-venv/bin/python -B scripts/blender_character.py --cache assets/character-zh-cache.npz --shot portrait --size 1536 --samples 160 --hair 46000 --frame 54 --dest output/portrait-hq
+```
+
+### 下一步质量关卡（尚未完成，不能混作已验收）
+
+1. **皮肤真实度**：电影级近景要获得有许可的高分辨率多通道皮肤资产并做 UV 配准；需要毛孔、细小皱褶、区域性血色、油脂粗糙度、位移与法线而非单靠噪声。当前是物理材质基线，未做实际扫描皮肤或身份复刻。
+2. **毛发真实度**：独立发束、美术梳理与发尖透明度、动态头发/衣服碰撞，检查多角度发际线及时间闪烁。当前有真正的原生曲线和随动，未做到专业影视 Groom 的审美和物理修整。
+3. **真实口型**：自然合成音与估计 token 时间已连通，但需用授权的真实录音及独立强制对齐器校验。MFA / Rhubarb 可作为离线对照，Audio2Face 可提供更丰富的连续面部权重（需核对模型条款与 GPU 预算）。外部录音不自动上传网络。计算闭唇音、视素转换、音画起始偏移与主观自然度；不能因为语音与视频时长相等就宣称准确。
+4. **全身角色表演**：用许可动作捕捉轨重定向、IK脚锁、手指关节和眼神协同；再制作站、行走、转身、坐下、讲解与交互动作库。当前只有站立、手势、头部和眨眼的合成关键帧，并未验证真实演员的重定向或步态。
+5. **正式交付**：全身衣服单独拓扑、布料动态；镜头设计/合成、色彩管理、连续性、表情非僵硬与 1080p/4K 的独立渲染验收。
+
+### 来源和许可
+- [GNM Body 预览官方指南](https://github.com/google/GNM/blob/main/gnm/shape/README_BODY.md)，[GNM v4 权重](https://huggingface.co/google/gnm-v4)，官方 Apache 2.0。源提交 aa3c1150a8b0ab75304cd8784a840accb5a47f0c。
+- [Kokoro 82M v1.1 zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)，Apache 2.0。[模型时间定义](https://github.com/hexgrad/kokoro/issues/113)；默认标准音色，不克隆真人声音。
+- [Blender Hair BSDF](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/hair_principled.html)；本工程使用官方 bpy 模块。
+- [eSpeak NG C API](https://github.com/espeak-ng/espeak-ng/blob/master/src/include/espeak-ng/speak_lib.h)；[Misaki 注音前端源码](https://github.com/hexgrad/misaki)。
+- [NVIDIA Audio2Face 官方项目](https://github.com/NVIDIA/Audio2Face-3D) 与 [CMU 开放动作库](https://mocap.cs.cmu.edu/) 为后续选项，本轮没有下载这些数据或接受受限模型条款。

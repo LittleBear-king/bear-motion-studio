@@ -13,3 +13,7 @@ __pycache__/
 *.npz
 *.blend1
 public/head.json
+
+.blender-venv/
+.tts-venv/
+.gnm-venv/
