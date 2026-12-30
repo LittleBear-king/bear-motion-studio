@@ -233,6 +233,8 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--cache",type=Path,default=Path("assets/character-cache.npz"))
     p.add_argument("--garment-cache",type=Path,help="Optional separately skinned CC0 clothing cache")
+    p.add_argument("--reference-eyes",action="store_true",help="Reference calibrated iris pigment and independent sclera map")
+    p.add_argument("--artist-brows",action="store_true",help="Use image-bound native eyebrow guides instead of generic brow fibres")
     p.add_argument("--reference-look",action="store_true",help="Front reference-like lighting, charcoal crewneck shell; portrait only")
     p.add_argument("--shot",choices=("portrait","body"),default="portrait")
     p.add_argument("--size",type=int,default=1024)
@@ -240,6 +242,7 @@ def main():
     p.add_argument("--hair",type=int,default=22000)
     p.add_argument("--groom-style",choices=("swept","parted","natural"),default="swept")
     p.add_argument("--cc0-skin",action="store_true",help="Optional audited CC0 diffuse projection")
+    p.add_argument("--skin-microtile",action="store_true",help="Optional licensed cheek high-frequency microtile, stable bind space")
     p.add_argument("--photo-scan-detail",type=Path,help="Licensed scan high-frequency normal/height/specularity only, not color or identity")
     p.add_argument("--scan-fit",type=Path,help="Use multi-channel licensed scan shading with matching fitted identity")
     p.add_argument("--photo-fit",type=Path,help="Use the official GNM photo projection")
@@ -257,6 +260,9 @@ def main():
     p.add_argument("--follow-root",action="store_true",help="Track horizontal GNM root displacement in body shot")
     p.add_argument("--dest",type=Path,default=Path("output/cinematic"))
     a=p.parse_args()
+    if a.skin_microtile and not a.photo_scan_detail:p.error("Skin microtile needs licensed photo scan detail")
+    if a.reference_eyes and not a.photo_fit:p.error("Reference eyes need exact photo fit")
+    if a.artist_brows and not (a.photo_fit and a.photo_mattes):p.error("Artist brows need photo fit and exact reference matte")
     if a.reference_look and (a.shot!="portrait" or a.garment_cache):p.error("Reference look is portrait-only with its own crewneck shell")
     if (a.photo_mattes or a.photo_scan_detail) and not a.photo_fit:p.error("Photo matte/detail requires --photo-fit")
     c=np.load(a.cache,allow_pickle=False)
@@ -303,10 +309,10 @@ def main():
         from photo_material import bind_photo
         from scan_material import bind_eyes
         photo_hair,photo_visibility=bind_photo(obj,c,a.photo_fit,a.photo_reference,a.photo_map,a.photo_side_fit,a.photo_side_reference,a.photo_mattes)
-        bind_eyes(obj,c,dark=True)
+        bind_eyes(obj,c,dark=True,reference=(a.photo_fit,a.photo_map,a.photo_reference) if a.reference_eyes else None)
         if a.photo_scan_detail:
             from scan_material import bind_scan
-            bind_scan(obj,c,a.photo_scan_detail,detail_only=True)
+            bind_scan(obj,c,a.photo_scan_detail,detail_only=True,tile_detail=a.skin_microtile)
         # Replace front hairline where the fitted photograph provides evidence.
         th=1.545+.101*np.clip((-rest[:,1]+.06)/.20,0,1)
         zone=(abs(rest[:,2]-th)<.006)&(rest[:,1]<-.025)
@@ -385,7 +391,11 @@ def main():
         scalp_ids=np.flatnonzero(selected)
     g=groom(rest,faces,scalp_ids,a.hair,rng,style=a.photo_groom if a.photo_fit else a.groom_style,density=density,reference_match=a.reference_look)
     hair=create_hair("Scalp groom",g,hmat)
-    b=groom(rest,faces,c["brows"],180 if a.photo_fit else 1100,rng,brows=True)
+    if a.artist_brows:
+        from brow_groom import build_brows
+        b=build_brows(rest,faces,material_ids,a.photo_fit,a.photo_map,a.photo_mattes,rng)
+        print(f"{len(b[0])} image-guided eyebrow fibres",flush=True)
+    else:b=groom(rest,faces,c["brows"],180 if a.photo_fit else 1100,rng,brows=True)
     eyebrow=create_hair("Eyebrow strands",b,hmat)
     lashes=None
     if a.groom_style=="natural":
@@ -553,5 +563,5 @@ def main():
     else:
         pose(a.frame);scene.render.filepath=str((a.dest/f"{a.shot}.png").resolve());bpy.ops.render.render(write_still=True)
         bpy.ops.wm.save_as_mainfile(filepath=str((a.dest/f"{a.shot}.blend").resolve()))
-    print(f"Cycles OPTIX; {len(rest)} vertices; {a.hair}+{180 if a.photo_fit else 1100} brow fibres; {scene.render.resolution_x}x{scene.render.resolution_y}; {a.samples}spp")
+    print(f"Cycles OPTIX; {len(rest)} vertices; {a.hair}+{len(b[0])} brow fibres; {scene.render.resolution_x}x{scene.render.resolution_y}; {a.samples}spp")
 if __name__=="__main__":main()

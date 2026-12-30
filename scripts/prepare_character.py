@@ -31,10 +31,12 @@ def main():
     p.add_argument("--fps",type=int,default=24)
     p.add_argument("--gaze-yaw",type=float,default=None,help="Art-directed eye yaw in radians")
     p.add_argument("--gaze-pitch",type=float,default=0.,help="Art-directed eye pitch in radians")
+    p.add_argument("--rest-lip-contact-mm",type=float,default=0.,help="Bounded bind-space resting lip contact corrective, [0,1.5] mm")
     p.add_argument("--blink-peak",type=float,default=.85,help="Peak of native normalized blink channel, [0,1]")
     p.add_argument("--acting-style",choices=("demo","natural"),default="demo")
     p.add_argument("--dest",type=Path,default=Path("assets/character-cache.npz"))
     a=p.parse_args()
+    if not 0<=a.rest_lip_contact_mm<=1.5:p.error("resting lip contact must be in [0,1.5] mm")
     if not 0<=a.blink_peak<=1:p.error("blink peak must be in [0,1]")
     body=checked(a.body,BODY_HASH); head=checked(a.head,HEAD_HASH); ox=checked(a.openxr,OPENXR_HASH)
     if list(head.expression_names)!=list(body.expression_names):raise RuntimeError("Face expression basis mismatch")
@@ -118,8 +120,18 @@ def main():
                     if name in j:bone[:,j[name],0]=flexion
     expr=converter(weights)
     repeated=np.broadcast_to(identity,(nframes,len(identity)))
-    if np.any(bind_residual):
+    if np.any(bind_residual) or a.rest_lip_contact_mm:
         bind=body.vertex_positions_bind_pose(repeated,expr)+bind_residual
+        if a.rest_lip_contact_mm:
+            from lip_contact import resting_lip_offset,resting_gate
+            rest0=np.asarray(body(identity=identity),np.float32)+bind_residual
+            skin=body.vertex_group_indices("skin")
+            # GNM marks the internal mouth sock as skin; do not move its
+            # internal surface or teeth during a purely resting-lip fix.
+            skin=np.setdiff1d(skin,body.vertex_group_indices("mouth_sock"))
+            d=resting_lip_offset(rest0,body.vertex_group_indices("upper_lip"),body.vertex_group_indices("lower_lip"),skin,a.rest_lip_contact_mm)
+            gate=resting_gate(weights[:,names["jaw_drop"]],weights[:,names["lip_pressor_l"]])
+            bind+=gate[:,None,None]*d[None]
         joints=body.joint_positions_bind_pose(repeated)+joint_residual
         verts=np.asarray(body.vertex_positions_world(bind,joints,bone,np.zeros((nframes,3),np.float32)),np.float32)
     else:

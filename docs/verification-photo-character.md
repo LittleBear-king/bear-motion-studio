@@ -103,3 +103,20 @@ opts=(--cache assets/character-photo-multi-natural-cache.npz --garment-cache ass
 完整经验与下一次质量门禁沉淀：[digital-human-production-playbook.md](digital-human-production-playbook.md)。
 
 全身重绑定验证后，实际连续生成源帧0–70共71张1280×720 PNG，16 spp，24 fps；H.264 全量解码71帧。仍使用上游授权的 CMU 08_03 步行动作，前后两版共享源旋转轨与根轨，服装为先前独立 CC0 衣物（不是参考近景的圆领壳），无真实接触/布料仿真保证。已验收新 `compare_visual.py` CLI 的同机位图像计数与输入哈希功能，25 个 Python + 2 个 Node 测试通过。
+
+## 逐项细节精修（同日 14:26）
+
+- 眉弓：可选 `--artist-brows`，使用前参考图绑定 SHA 的两条手工眉弓曲线，采样像素根点，通过源投影三角面的二维重心坐标回到三维皮肤。重叠候选取前方表面，离开合法三角形拒绝而非编造根。实际 800 根全部成功绑定；内粗外细，曲线沿眉弓生长。第一轮 1,100 根过于像硬描线，已减量增宽并比较。仍需自然密度和真实毛发材质标定。
+- 眼球：可选 `--reference-eyes`，根据实际拟合的前图两眼虹膜投影环采样，明确将 Blender 返回的 sRGB 编码像素转换到线性，排除明亮的烘焙 catchlight 与深色瞳孔再估计平均颜色。实测线性 RGB (0.050516,0.026781,0.018512)，作为程序虹膜色调目标。独立眼白 UV、淡暖的径向色素与少量程序血管变化保留原生眼球和角膜几何，不是实测眼球纹理。
+- 太阳穴：可选 `--skin-microtile`（要求已许可扫描 detail），从相同扫描的干净脸颊高通块提取 128² 色彩细节、512² 高度，镜像形成连续重复边界，绑定空间 box 投影。6,608 皮肤顶点存在非零权重，2,982 语义保护点为零。第一轮直接转移 RGB 带来明显红色斑痕，拒绝并改为仅低幅度亮度高频、减小微凸强度。新图的皮肤空白部分略有微纹理，不复制 donor 身份，不是物理标定的 PBR。
+- 静息口唇：尝试原生 .18 lip_pressor，中心唇边间距代理仅从0.7878降至0.7825 mm，实际露齿反而增大，未保留。新可选 `--rest-lip-contact-mm 1.0` 是局部软组织绑定空间修正，靠近上下唇的皮肤分别朝内移动，嘴角和口腔内表面不移动；休息门控在开口与已有双唇音闭合时关断。与原真实录音缓存独立对照，99 个门控为零的帧顶点逐值完全一致，所有牙齿顶点不动，最大顶点修正0.7001 mm。实际高分辨率局部露齿减少，仍不保证全时段无碰撞。
+- 另一个非对称刘海贝塞尔导向候选的实际轮廓变化不显著，且未能证明穿透改善，保留临时渲染但没有提交该候选。
+
+输出 `output/reference-lip-contact/portrait.png` 1440²/96 spp，`detail-ab.png` 为同机位实际局部原图比较；`output/reference-details-blink/portrait.png` 为真实录音源第30帧 900²/32 spp，说话+闭眼位置眉毛随动。继续保留前版真实语音片段，未重新全长渲染该细节版。29 个 Python 测试与 2 个 Node 测试通过。
+
+```bash
+# 从前一批真实录音缀合的生成命令追加：
+# prepare_character.py --rest-lip-contact-mm 1.0 --dest assets/character-reference-lip-contact-cache.npz
+# blender_character.py 对应 --cache，参考风格其余选项不变再追加：
+# --artist-brows --reference-eyes --skin-microtile
+```
