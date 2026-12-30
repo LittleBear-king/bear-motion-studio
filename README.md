@@ -134,3 +134,23 @@ export FFMPEG="$("$GNM_PYTHON" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.g
 - [Blender Hair BSDF](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/hair_principled.html)；本工程使用官方 bpy 模块。
 - [eSpeak NG C API](https://github.com/espeak-ng/espeak-ng/blob/master/src/include/espeak-ng/speak_lib.h)；[Misaki 注音前端源码](https://github.com/hexgrad/misaki)。
 - [NVIDIA Audio2Face 官方项目](https://github.com/NVIDIA/Audio2Face-3D) 与 [CMU 开放动作库](https://mocap.cs.cmu.edu/) 为后续选项，本轮没有下载这些数据或接受受限模型条款。
+
+### 可编辑人物动画与真实纹理接入
+
+本机已生成 `output/cinematic-zh-check/body-animation.blend`，可用 Blender 4.5 LTS 打开检查 108 帧全身运动。网格烘焙为逐帧形态键，不等于重新获得可自由编辑的骨骼控件；发丝和领口在编辑版中用局部刚体拟合随动，逐帧渲染版使用更精确的网格随动。保持 WAV 音频文件原位置。
+
+```bash
+.blender-venv/bin/python -B scripts/export_blend_animation.py
+PYTHONPATH="$PWD/assets/vendor/GNM" "${GNM_PYTHON:-$HOME/Work/gnm/GNM/.venv/bin/python}" -B scripts/export_body_uv.py
+# 以下是纹理接入命令示例：需先取得有许可且已配准到 GNM 的贴图。
+.blender-venv/bin/python -B scripts/apply_skin_maps.py \
+  --scene output/cinematic-zh-check/portrait.blend \
+  --albedo 'assets/skin-albedo.<UDIM>.png' \
+  --normal 'assets/skin-normal.<UDIM>.png' \
+  --roughness 'assets/skin-roughness.<UDIM>.png' \
+  --dest output/portrait-pbr.blend
+```
+
+GNM Body 官方三角面角点 UV 包含多个 UDIM 区块。当前皮肤材质需要 1001、1002、1004；校验三角面顺序和所有所需贴图，缺失则拒绝输出，不能把其他人体模板的贴图直接套用。法线、粗糙度采用非颜色空间；贴图覆盖基础色，保留区域着色及微凸纹。当前只用合成色图验证了这条接口，不是扫描材质成品。
+
+详见 [本机中文人物制作验收](docs/verification-cinematic.md)。
