@@ -96,6 +96,11 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept",density=None)
     cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
     area=np.linalg.norm(cross,axis=1)
     distribution=area if density is None else area*density[faces[selection]].mean(1)
+    refined_part=(density is not None and style=="reference" and not brows)
+    if refined_part:
+        from hairline import part_field
+        _,root_band=part_field(tri.mean(1))
+        distribution=distribution*(1+1.1*root_band)
     chosen=rng.choice(len(tri),size=count,p=distribution/distribution.sum())
     face_ids=faces[selection[chosen]]
     uv=rng.random((count,2));q=np.sqrt(uv[:,0]);w=np.stack((1-q,q*(1-uv[:,1]),q*uv[:,1]),axis=1)
@@ -125,6 +130,9 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept",density=None)
         # fields and a shorter temple taper. All strands are native curves.
         part=-.025+.10*(root[:,1]+.02)
         xside=np.tanh((root[:,0]-part)/.008)
+        if refined_part:
+            signed,band=part_field(root)
+            xside=np.tanh(signed/.0048)
         top=np.clip((root[:,2]-1.585)/.11,0,1)
         clump=.5+.5*np.sin(root[:,0]*168+root[:,1]*95+root[:,2]*112)
         sweep=np.stack((xside*(.65+.25*clump),.68+.22*clump,.25-.28*top),axis=1)
@@ -149,6 +157,18 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept",density=None)
             sweep[:,1]+=.19*np.cos(root[:,0]*155-root[:,1]*105)*top
             length*=1+.26*front*top
             height*=1+.08*front*top
+            if refined_part:
+                # Near the part, guide strands along the curved division
+                # before sweeping away. Sparse fine crossover fibres break
+                # the bright geometric line without removing the part.
+                sweep[:,0]*=1-.62*band
+                sweep[:,1]+=.42*band
+                height*=1-.37*band
+                cross=(rng.random(count)<.42*band)&(abs(signed)<.006)
+                sweep[cross,0]=-.38*np.sign(signed[cross])+.12
+                sweep[cross,1]=.55
+                length[cross]=rng.uniform(.009,.022,int(cross.sum()))
+                height[cross]=rng.uniform(.002,.006,int(cross.sum()))
     if not brows and style=="crop":
         top=np.clip((root[:,2]-1.58)/.10,0,1)
         clump=.5+.5*np.sin(root[:,0]*196+root[:,1]*125)
@@ -166,7 +186,9 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept",density=None)
     h=np.asarray(height).reshape(-1,1,1)
     cross_tangent=np.cross(norm,tangent)
     wiggle=rng.normal(0,.0010 if brows else .0023 if style=="reference" else .0028,count)[:,None,None]*np.sin(s*2*np.pi)
-    offsets=norm[:,None,:]*(.00012+h*np.sin(s*np.pi*.8))+tangent[:,None,:]*length[:,None,None]*s+cross_tangent[:,None,:]*wiggle
+    stride=s
+    if refined_part:stride=s**(1+.65*band[:,None,None])
+    offsets=norm[:,None,:]*(.00012+h*np.sin(s*np.pi*.8))+tangent[:,None,:]*length[:,None,None]*stride+cross_tangent[:,None,:]*wiggle
     # Taper radius at tip; independent strand variability.
     radii=rng.uniform(.000023,.000038,count)[:,None]*(1-.86*s[:,:,0])
     return face_ids,w,offsets.astype(np.float32),radii.astype(np.float32),root
@@ -323,7 +345,15 @@ def main():
         valid=np.zeros(len(rest),bool);valid[np.unique(faces[c["scalp"]])]=True
         density*=valid
         scalp_ids=c["scalp"][density[faces[c["scalp"]]].mean(1)>.005]
-        mesh.attributes["scalp_weight"].data.foreach_set("value",(.38*density).astype(np.float32))
+        tint=.38*density
+        if a.photo_groom=="reference":
+            from hairline import part_field
+            signed,band=part_field(rest)
+            # Dense roots absorb light around the part; retain the central
+            # skin exposure instead of drawing an opaque stripe on the scalp.
+            flank=1-np.exp(-.5*(signed/.0013)**2)
+            tint+=.19*density*band*flank
+        mesh.attributes["scalp_weight"].data.foreach_set("value",tint.astype(np.float32))
     elif photo_hair is not None:
         selected=np.zeros(len(faces),bool);selected[scalp_ids]=True
         center=rest[faces].mean(1)

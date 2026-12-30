@@ -28,3 +28,18 @@ def polygon_matte(width,height,points,feather=10):
             t=np.clip(((x-a[0])*dx+(y-a[1])*dy)/length,0,1)
             dist=np.minimum(dist,np.hypot(x-a[0]-t*dx,y-a[1]-t*dy))
     return (inside*smoothstep(dist/feather)).astype(np.float32)
+
+
+def part_field(points):
+    """Curved side part on the crown, signed distance and feathered root band.
+
+    Coordinates in neutral Blender-space metres. The offset is shared by the
+    follicle sampling and the strand direction so no disconnected painted gap
+    is introduced. Organic curvature is small and deterministic.
+    """
+    x,y,z=np.moveaxis(points,-1,0)
+    center=-.026+.11*(y+.02)+.0027*np.sin(26*y+1.1)+.0012*np.sin(64*y-.7)
+    distance=x-center
+    crown=smoothstep((z-1.60)/.065)
+    band=np.exp(-.5*(distance/.0042)**2)*crown
+    return distance,band
