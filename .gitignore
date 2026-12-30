@@ -12,3 +12,4 @@ __pycache__/
 .env*
 *.npz
 *.blend1
+public/head.json
