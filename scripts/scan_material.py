@@ -102,7 +102,7 @@ def bind_scan(obj,cache,fit_path,model_path=Path("assets/models/gnm_body.npz")):
            "protected_vertices":len(ids),"source_detail":"1024 diffuse, normal, specular; 4096 high-pass height",
            "scope":"CC BY 3.0 scan-derived art-directed shading; not calibrated measured PBR or scan identity reproduction"},flush=True)
 
-def iris_texture():
+def iris_texture(dark=False):
     """Original deterministic radial iris pigment pattern, packed into blend."""
     n=768
     y,x=np.mgrid[-1:1:complex(n),-1:1:complex(n)]
@@ -119,12 +119,13 @@ def iris_texture():
     # Dark near the inner pupil edge and a thin limbal ring.
     limbal=np.clip((1.02-rad)/.13,0,1)**.62
     shading=.25+.75*limbal;rgb*=shading[...,None];rgb[rad<.24]=(.005,.004,.003)
+    if dark:rgb*=np.array([.43,.39,.32])
     pixels=np.concatenate((rgb,np.ones((n,n,1))),axis=-1).astype(np.float32)
     img=bpy.data.images.new("Original radial hazel iris",n,n,alpha=True,float_buffer=False)
     img.colorspace_settings.name="Linear Rec.709";img.pixels.foreach_set(pixels.ravel());img.pack()
     return img
 
-def bind_eyes(obj,cache):
+def bind_eyes(obj,cache,dark=False):
     """Map the original radial shader separately onto each native iris surface."""
     mesh=obj.data;r=blender_space(cache["rest"]);f=cache["faces"];ids=cache["materials"]
     uv=np.full((len(f),3,2),.5,np.float32)
@@ -137,7 +138,7 @@ def bind_eyes(obj,cache):
     layer=mesh.uv_layers.new(name="Original_iris_radial");layer.data.foreach_set("uv",uv.ravel())
     m=mesh.materials[3];n=m.node_tree.nodes;l=m.node_tree.links
     coord=n.new("ShaderNodeUVMap");coord.uv_map=layer.name
-    tex=n.new("ShaderNodeTexImage");tex.image=iris_texture();l.new(coord.outputs["UV"],tex.inputs["Vector"]);l.new(tex.outputs["Color"],n.get("Principled BSDF").inputs["Base Color"])
+    tex=n.new("ShaderNodeTexImage");tex.image=iris_texture(dark);l.new(coord.outputs["UV"],tex.inputs["Vector"]);l.new(tex.outputs["Color"],n.get("Principled BSDF").inputs["Base Color"])
     n.get("Principled BSDF").inputs["Roughness"].default_value=.30
     s=mesh.materials[2].node_tree.nodes.get("Principled BSDF")
     s.inputs["Base Color"].default_value=(.53,.49,.46,1)

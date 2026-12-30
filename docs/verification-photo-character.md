@@ -48,3 +48,16 @@ opts=(--cache assets/character-photo-multi-natural-cache.npz --garment-cache ass
 回归：16 个 Python 测试、2 个 Node 测试通过。口腔内部纠正增加固定共享边界和拒绝异常拓扑测试；所有 Python 源文件 AST 解析、diff whitespace 检查通过。
 
 连续片段验收：实际渲染源帧 22–69（48 张 PNG，768×768，32 spp，24 fps），PCM 24 kHz 从第 22 帧对应样本开始裁 48,000 样本，H.264/AAC MP4 全量视频解码恰好 48 帧、2.00 秒，音轨解码成功。抽查开口、眨眼和闭嘴时刻，口腔大块异常已消失，但眨眼闭合、牙齿暴露、耳颈及发际仍需改造，尚非照片级动作。不是整段实拍，也不是新角色的真人语音驱动验证。
+
+## 后续解剖保真 A/B（同一天，追加）
+
+双视角残差对耳区中位位移约 14.7 mm，导致耳缘不自然。新增 `scripts/refine_photo_anatomy.py` 作为可选后处理：左右各 527 顶点通过 proper rigid fit 保留 Body 耳廓自身形状，在距离耳区 16 mm 内渐变；保留颈部原生先验，并保持原零残差点不动。两个耳廓内部全点对距离最大变化分别为 0.000220、0.000207 mm（浮点数值验证），原零残差点最大改动为 0，所有三角形非退化；这不是耳廓实测尺寸精度。拒绝反射矩阵，并保留原照片拟合缓存可回退。
+
+```bash
+"$GNM_PYTHON" -B scripts/refine_photo_anatomy.py --source assets/reference/photo-body-multi.npz --dest assets/reference/photo-body-multi-anatomy.npz
+# 用该 identity 重新 prepare_character、fit_garments，确保重生成两份同源缓存。
+# photo-map 也使用 photo-body-multi-anatomy.npz，reference 路径保持原两张图。
+# --photo-groom crop 可选择另一版短发，默认仍为 reference 风格。
+```
+
+实际同相机对比，耳缘扭曲和部分颈部褶皱减少。深棕虹膜选项、降低照片版头发轮廓光、前额投影渐变、发丝走向变化都已实际试渲染。另一轮连通发区蒙版在侧脸产生黑色拉伸；另一次肩部裁剪使衣领出现锯齿，均未保留。最终 1440×1440 / 96 spp 渲染路径保留在 `output/photo-anatomy-final`，仍存在发际线纹理、衣领、眼睑运动等缺陷；未宣称电影级。完整回归现在为 19 个 Python 测试和 2 个 Node 测试。

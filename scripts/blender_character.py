@@ -144,14 +144,23 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept"):
             # short temple roots, projected image is used only for hairline.
             sweep[:,1]+=-1.55*front*top
             sweep[:,0]+=.24*front*top
+            sweep[:,0]+=.24*np.sin(root[:,0]*198+root[:,1]*120)*top
+            sweep[:,1]+=.19*np.cos(root[:,0]*155-root[:,1]*105)*top
             length*=1+.26*front*top
             height*=1+.08*front*top
+    if not brows and style=="crop":
+        top=np.clip((root[:,2]-1.58)/.10,0,1)
+        clump=.5+.5*np.sin(root[:,0]*196+root[:,1]*125)
+        sweep=np.stack((.3+.25*clump,-.8+.3*clump,.13+.15*clump),axis=1)
+        sweep+=rng.normal(0,.24,(count,3))
+        length=rng.uniform(.004,.010,count)+top*(.006+.018*clump)*rng.uniform(.7,1.18,count)
+        height=.0005+top*(.003+.006*clump)
     tangent=sweep-norm*np.sum(sweep*norm,axis=1)[:,None]
     tangent/=np.maximum(np.linalg.norm(tangent,axis=1)[:,None],1e-7)
-    s=np.linspace(0,1,13 if style in {"natural","reference"} and not brows else 11 if style=="parted" and not brows else 7)[None,:,None]
+    s=np.linspace(0,1,13 if style in {"natural","reference","crop"} and not brows else 11 if style=="parted" and not brows else 7)[None,:,None]
     h=np.asarray(height).reshape(-1,1,1)
     cross_tangent=np.cross(norm,tangent)
-    wiggle=rng.normal(0,.0010 if brows or style=="reference" else .0028,count)[:,None,None]*np.sin(s*2*np.pi)
+    wiggle=rng.normal(0,.0010 if brows else .0023 if style=="reference" else .0028,count)[:,None,None]*np.sin(s*2*np.pi)
     offsets=norm[:,None,:]*(.00012+h*np.sin(s*np.pi*.8))+tangent[:,None,:]*length[:,None,None]*s+cross_tangent[:,None,:]*wiggle
     # Taper radius at tip; independent strand variability.
     radii=rng.uniform(.000023,.000038,count)[:,None]*(1-.86*s[:,:,0])
@@ -200,6 +209,7 @@ def main():
     p.add_argument("--photo-map",type=Path,default=Path("assets/reference/photo-body-identity.npz"))
     p.add_argument("--photo-side-fit",type=Path)
     p.add_argument("--photo-side-reference",type=Path)
+    p.add_argument("--photo-groom",choices=("reference","crop"),default="reference")
     p.add_argument("--frame",type=int,default=14)
     p.add_argument("--animation",action="store_true")
     p.add_argument("--start",type=int,default=0)
@@ -252,7 +262,7 @@ def main():
         from photo_material import bind_photo
         from scan_material import bind_eyes
         photo_hair,photo_visibility=bind_photo(obj,c,a.photo_fit,a.photo_reference,a.photo_map,a.photo_side_fit,a.photo_side_reference)
-        bind_eyes(obj,c)
+        bind_eyes(obj,c,dark=True)
         # Replace front hairline where the fitted photograph provides evidence.
         th=1.545+.101*np.clip((-rest[:,1]+.06)/.20,0,1)
         zone=(abs(rest[:,2]-th)<.006)&(rest[:,1]<-.025)
@@ -308,7 +318,7 @@ def main():
         selected[front]=observed[front]
         selected &= material_ids==0
         scalp_ids=np.flatnonzero(selected)
-    g=groom(rest,faces,scalp_ids,a.hair,rng,style="reference" if a.photo_fit else a.groom_style)
+    g=groom(rest,faces,scalp_ids,a.hair,rng,style=a.photo_groom if a.photo_fit else a.groom_style)
     hair=create_hair("Scalp groom",g,hmat)
     b=groom(rest,faces,c["brows"],180 if a.photo_fit else 1100,rng,brows=True)
     eyebrow=create_hair("Eyebrow strands",b,hmat)
@@ -372,7 +382,7 @@ def main():
         target=(0,0,1.57)
         area("Softbox key",(-.52,-.62,1.93),target,34,.65,(1,.91,.81))
         area("Softbox fill",(.58,-.42,1.65),target,12,.7,(.83,.91,1))
-        area("Hair rim",(.02,.42,1.91),target,9,.39,(.70,.83,1))
+        area("Hair rim",(.02,.42,1.91),target,4 if a.photo_fit else 9,.39,(.70,.83,1))
     else:
         target=(0,0,.95)
         area("Softbox key",(-2.8,-3.1,3.4),target,380,3.0,(1,.92,.85))

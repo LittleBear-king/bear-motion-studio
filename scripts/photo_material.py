@@ -75,7 +75,14 @@ def view_data(cache,fit_path,reference,h2b):
     # the hair is rendered as native fibers, not painted hair.
     hair_pixel=(luma<.19)&vis&((p[:,1]<235)|((y_rest>1.632)&(skinlike<.7)))
     skinstrength=np.where(hair_pixel,0.,skinstrength)
-    confidence[h2b]=skinstrength*np.clip((r[h2b,2]-1.432)/.046,0,1)
+    # Suppress lateral non-skin at the jaw and gently taper projected
+    # skin color near the native scalp transition. Hair guides stay separate.
+    hairline=1.545+.101*np.clip((-r[h2b,1]+.06)/.20,0,1)
+    head_skin_fade=np.clip((hairline-y_rest+.002)/.014,0,1)
+    lateral=np.clip((np.abs(r[h2b,0])-.045)/.030,0,1)
+    low=np.clip((1.548-y_rest)/.035,0,1)
+    skinstrength*=1-lateral*low*(1-skinlike)
+    confidence[h2b]=skinstrength*np.clip((y_rest-1.432)/.046,0,1)*head_skin_fade
     hair=np.zeros(len(r),np.float32);hair[h2b]=hair_pixel.astype(np.float32)*np.clip((cos+.08)/.35,0,1)
     observed=np.zeros(len(r),np.float32);observed[h2b]=strength
     image.pack()
