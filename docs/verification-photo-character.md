@@ -130,3 +130,17 @@ opts=(--cache assets/character-photo-multi-natural-cache.npz --garment-cache ass
 复用上一批命令追加 `--fitted-collar`，正面 1440²/96 spp/120,000 根发丝；第55帧新姿态实际渲染 900²/48 spp/90,000 根，输出 `output/reference-fitted-collar-final-pose/portrait.png`。同机位正面和三分之二角度比较见 `output/reference-fitted-collar-final/collar-ab.png`，后者前后均 900²/48 spp。新图不是电影级验收完成。新增回归包含跨周期边界的纹理场及亚毫米裁切三角形单位法向，公开仅提交源码及验证记录。
 
 最终视觉仍可见正面领口很小的黑点以及侧边浅缝：单位法向修复消除了已确认的数值错误，但没有证据证明所有视觉缺口来自该错误；仍需检查接触区域及壳体交叠。新方案总体降低旧悬浮环的塑料管观感，不宣称彻底消缝。31 个 Python 测试和 2 个 Node 测试通过。
+
+## 导向发束四轮否决试验（同日 15:24）
+
+同一原生根数 120,000，首先对沿椭球代理的长曲线做真实皮肤 BVH 采样纠正（55,942 个主动发根、671,304 个控制点，22,671 个低于 .18 mm 代理间隙，纠正后 14 个仍低于 -.1 mm，最大推回 21.997 mm；明显过长刘海，否决）。缩短弧长和冠部范围后的第二轮 39,971 个主动发根、479,652 控制点、1,657 个低于间隙、纠正后 0 个残余代理负值，仍明显帽状。第四轮保留双尺度锁束及 7,658 根从原根数拆分的略抬升高光纤维，总根数保持。
+
+```bash
+.blender-venv/bin/python -B scripts/audit_groom.py \
+    output/reference-fitted-collar-final/portrait.blend \
+    output/reference-guided-locks-v4/portrait.blend \
+    output/reference-guided-locks-v4-pose/portrait.blend \
+    --dest output/reference-guided-locks-v4/bind-and-pose-audit.json
+```
+
+实际根点最近三角面距离：基线与候选 5,218 根抽样中位 0.1200 mm，最大约 0.12013/0.12015 mm；第55帧 90k 根抽样 3,914 根最大 0.12013 mm。非根点代理低于 -.1 mm 的计数，基线 0/62,616，候选 1/62,616，第55帧候选 0/46,968。不同组拆分次序导致采样并不一一对应，不能推断每根一对一变化。候选新形状仍不符合参考图的细发丝审美且上述代理不满足不退化门槛，未合入主线。候选工程、四轮图像和源代码保存在本机 output/reference-guided-locks-v*/，第四轮 renderer.patch 及两份新源/测试在 experimental-source；只提交可复用曲线审计脚本与本次反例记录。该工具限固定肖像机位及姿态，非全段碰撞检测。
