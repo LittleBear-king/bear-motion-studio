@@ -57,6 +57,32 @@ def fabric(name,color):
     l.new(noise.outputs["Fac"],bump.inputs["Height"]);l.new(bump.outputs["Normal"],b.inputs["Normal"])
     return m
 
+def fitted_knit_collar():
+    m=fabric("Continuous ribbed charcoal crewneck",(.035,.031,.029))
+    n=m.node_tree.nodes;l=m.node_tree.links;b=n.get("Principled BSDF")
+    depth=n.new("ShaderNodeAttribute");depth.attribute_name="collar_depth"
+    ramp=n.new("ShaderNodeMapRange");ramp.clamp=True
+    ramp.inputs["From Min"].default_value=.007
+    ramp.inputs["From Max"].default_value=.010
+    ramp.inputs["To Min"].default_value=1
+    ramp.inputs["To Max"].default_value=0
+    l.new(depth.outputs["Fac"],ramp.inputs["Value"])
+    mix=n.new("ShaderNodeMixRGB");mix.inputs[1].default_value=(.035,.031,.029,1);mix.inputs[2].default_value=(.024,.022,.020,1)
+    l.new(ramp.outputs["Result"],mix.inputs[0]);l.new(mix.outputs[0],b.inputs["Base Color"])
+    coord=n.new("ShaderNodeAttribute");coord.attribute_name="rest_position"
+    split=n.new("ShaderNodeSeparateXYZ");l.new(coord.outputs["Vector"],split.inputs[0])
+    shift=n.new("ShaderNodeMath");shift.operation="ADD";shift.inputs[1].default_value=.016;l.new(split.outputs["Y"],shift.inputs[0])
+    angle=n.new("ShaderNodeMath");angle.operation="ARCTAN2";l.new(shift.outputs[0],angle.inputs[0]);l.new(split.outputs["X"],angle.inputs[1])
+    freq=n.new("ShaderNodeMath");freq.operation="MULTIPLY";freq.inputs[1].default_value=192;l.new(angle.outputs[0],freq.inputs[0])
+    cosine=n.new("ShaderNodeMath");cosine.operation="COSINE";l.new(freq.outputs[0],cosine.inputs[0])
+    rib=n.new("ShaderNodeMath");rib.operation="MULTIPLY_ADD";rib.inputs[1].default_value=.5;rib.inputs[2].default_value=.5;l.new(cosine.outputs[0],rib.inputs[0])
+    mult=n.new("ShaderNodeMath");mult.operation="MULTIPLY"
+    l.new(ramp.outputs["Result"],mult.inputs[0]);l.new(rib.outputs[0],mult.inputs[1])
+    bump=n.new("ShaderNodeBump");bump.inputs["Strength"].default_value=.35;bump.inputs["Distance"].default_value=.00032
+    old=b.inputs["Normal"].links[0].from_socket
+    l.new(old,bump.inputs["Normal"]);l.new(mult.outputs[0],bump.inputs["Height"]);l.new(bump.outputs[0],b.inputs["Normal"])
+    return m
+
 def hair_material(natural=False):
     m=bpy.data.materials.new("Hair / melanin fibre BSDF");m.use_nodes=True
     nodes=m.node_tree.nodes;links=m.node_tree.links
@@ -235,6 +261,7 @@ def main():
     p.add_argument("--garment-cache",type=Path,help="Optional separately skinned CC0 clothing cache")
     p.add_argument("--reference-eyes",action="store_true",help="Reference calibrated iris pigment and independent sclera map")
     p.add_argument("--artist-brows",action="store_true",help="Use image-bound native eyebrow guides instead of generic brow fibres")
+    p.add_argument("--fitted-collar",action="store_true",help="Continuous fitted ribbed collar on the garment surface")
     p.add_argument("--reference-look",action="store_true",help="Front reference-like lighting, charcoal crewneck shell; portrait only")
     p.add_argument("--shot",choices=("portrait","body"),default="portrait")
     p.add_argument("--size",type=int,default=1024)
@@ -263,6 +290,7 @@ def main():
     if a.skin_microtile and not a.photo_scan_detail:p.error("Skin microtile needs licensed photo scan detail")
     if a.reference_eyes and not a.photo_fit:p.error("Reference eyes need exact photo fit")
     if a.artist_brows and not (a.photo_fit and a.photo_mattes):p.error("Artist brows need photo fit and exact reference matte")
+    if a.fitted_collar and not a.reference_look:p.error("Fitted collar requires reference look")
     if a.reference_look and (a.shot!="portrait" or a.garment_cache):p.error("Reference look is portrait-only with its own crewneck shell")
     if (a.photo_mattes or a.photo_scan_detail) and not a.photo_fit:p.error("Photo matte/detail requires --photo-fit")
     c=np.load(a.cache,allow_pickle=False)
@@ -445,25 +473,36 @@ def main():
         mesh.polygons.foreach_set("material_index",bodymat)
         print("Independent CC0 clothing and shoe meshes bound",flush=True)
     if a.reference_look:
-        from crewneck import neckline_shell,shell_pose,neck_trim_indices,neck_trim_pose
+        from crewneck import neckline_shell,shell_pose,neck_trim_indices,neck_trim_pose,fitted_band_fields
         edge,t,gf=neckline_shell(rest,faces,material_ids)
-        gr=shell_pose(rest,edge,t,gf);gv=np.stack([shell_pose(fr,edge,t,gf) for fr in frames])
+        offset=.0022 if a.fitted_collar else .003
+        gr=shell_pose(rest,edge,t,gf,offset);gv=np.stack([shell_pose(fr,edge,t,gf,offset) for fr in frames])
         gm=bpy.data.meshes.new("Reference crewneck fitted shell");gm.from_pydata(gr.tolist(),[],gf.tolist());gm.update()
         go=bpy.data.objects.new("Charcoal knit crewneck",gm);bpy.context.collection.objects.link(go)
         attr=gm.attributes.new(name="rest_position",type="FLOAT_VECTOR",domain="POINT");attr.data.foreach_set("vector",gr.ravel())
-        gm.polygons.foreach_set("use_smooth",np.ones(len(gf),bool));gm.materials.append(fabric("Charcoal knit",(.035,.031,.029)))
-        go.modifiers.new("Knit thickness","SOLIDIFY").thickness=.0013
+        gm.polygons.foreach_set("use_smooth",np.ones(len(gf),bool))
+        if a.fitted_collar:
+            raw=rest[edge[:,0]]*(1-t[:,None])+rest[edge[:,1]]*t[:,None]
+            for name,values in (("collar_depth",fitted_band_fields(raw)[0]),):
+                gm.attributes.new(name=name,type="FLOAT",domain="POINT").data.foreach_set("value",values)
+            gm.materials.append(fitted_knit_collar())
+        else:gm.materials.append(fabric("Charcoal knit",(.035,.031,.029)))
+        go.modifiers.new("Knit thickness","SOLIDIFY").thickness=.0009 if a.fitted_collar else .0013
         garments.append((gm,gv));collar.hide_render=True
-        ring=neck_trim_indices(gr,edge,t);n=len(ring)
-        tr=neck_trim_pose(gr,ring);tv=np.stack([neck_trim_pose(fr,ring) for fr in gv]);tf=[(i,(i+1)%n,(i+1)%n+n,i+n) for i in range(n)]
-        tm=bpy.data.meshes.new("Knit neckline band");tm.from_pydata(tr.tolist(),[],tf);tm.update()
-        to=bpy.data.objects.new("Crewneck binding",tm);bpy.context.collection.objects.link(to)
-        ra=tm.attributes.new(name="rest_position",type="FLOAT_VECTOR",domain="POINT");ra.data.foreach_set("vector",tr.ravel())
-        tm.polygons.foreach_set("use_smooth",np.ones(n,bool));tm.materials.append(fabric("Ribbed dark knit collar",(.024,.022,.020)))
-        to.modifiers.new("Trim thickness","SOLIDIFY").thickness=.0008;garments.append((tm,tv))
+        if not a.fitted_collar:
+            ring=neck_trim_indices(gr,edge,t);n=len(ring)
+            tr=neck_trim_pose(gr,ring);tv=np.stack([neck_trim_pose(fr,ring) for fr in gv]);tf=[(i,(i+1)%n,(i+1)%n+n,i+n) for i in range(n)]
+            tm=bpy.data.meshes.new("Knit neckline band");tm.from_pydata(tr.tolist(),[],tf);tm.update()
+            to=bpy.data.objects.new("Crewneck binding",tm);bpy.context.collection.objects.link(to)
+            ra=tm.attributes.new(name="rest_position",type="FLOAT_VECTOR",domain="POINT");ra.data.foreach_set("vector",tr.ravel())
+            tm.polygons.foreach_set("use_smooth",np.ones(n,bool));tm.materials.append(fabric("Ribbed dark knit collar",(.024,.022,.020)))
+            to.modifiers.new("Trim thickness","SOLIDIFY").thickness=.0008;garments.append((tm,tv))
         mesh.attributes["collar_weight"].data.foreach_set("value",np.zeros(len(rest),np.float32))
         centroid=rest[faces].mean(1);above=(material_ids==10)&(centroid[:,2]>1.455+.18*centroid[:,1])
-        bodymat=material_ids.copy();bodymat[above]=0;mesh.polygons.foreach_set("material_index",bodymat.astype(np.int32))
+        bodymat=material_ids.copy();bodymat[above]=0
+        if a.fitted_collar:
+            near=(material_ids==10)&(centroid[:,2]>1.445+.18*centroid[:,1]);bodymat[near]=0
+        mesh.polygons.foreach_set("material_index",bodymat.astype(np.int32))
         print(f"Reference crewneck shell: {len(gr)} vertices, {len(gf)} triangles; no cloth dynamics",flush=True)
     # Studio floor; costume is intentionally fully clothed and the shot stays non-explicit.
     floor_z=min(-.009, min(float(v[...,2].min()) for _,v in garments)-.003) if garments else -.009

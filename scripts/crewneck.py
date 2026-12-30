@@ -30,7 +30,11 @@ def shell_pose(points,edge,t,faces,offset=.003):
     v=points[edge[:,0]]*(1-t[:,None])+points[edge[:,1]]*t[:,None]
     tri=v[faces];n=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]);normal=np.zeros_like(v)
     for k in range(3):np.add.at(normal,faces[:,k],n)
-    normal/=np.maximum(np.linalg.norm(normal,axis=1)[:,None],1e-8)
+    # Clipping can produce extremely small triangles. The cross product
+    # has area units; a large epsilon silently collapses offset at the rim.
+    magnitude=np.linalg.norm(normal,axis=1)
+    if np.any(magnitude<1e-15):raise ValueError("degenerate garment normal")
+    normal/=magnitude[:,None]
     return (v+offset*normal).astype(np.float32)
 
 
@@ -50,3 +54,16 @@ def neck_trim_pose(shell,ids):
     rad/=np.maximum(np.linalg.norm(rad,axis=1)[:,None],1e-8)
     offs=np.c_[rad,.18*rad[:,1]]
     lift=np.array([0.,0.,.0005]);return np.concatenate((p-.0015*offs+lift,p+.0045*offs+lift),axis=0).astype(np.float32)
+
+
+def fitted_band_fields(points):
+    """Continuous collar band on the same garment surface (metres).
+
+    Returns the distance below the cutting plane and a periodic rib coordinate.
+    No floating trim geometry and no independently sorted loop.
+    """
+    depth=1.455+.18*points[:,1]-points[:,2]
+    # Periodic azimuth gives the same value on either side of the seam.
+    angle=np.arctan2(points[:,1]+.016,points[:,0])
+    ribs=.5+.5*np.cos(192*angle)
+    return depth.astype(np.float32),ribs.astype(np.float32)

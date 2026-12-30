@@ -120,3 +120,13 @@ opts=(--cache assets/character-photo-multi-natural-cache.npz --garment-cache ass
 # blender_character.py 对应 --cache，参考风格其余选项不变再追加：
 # --artist-brows --reference-eyes --skin-microtile
 ```
+
+## 圆领与颈部诊断（同日 14:48）
+
+新增仅在参考造型有效的可选 `--fitted-collar`，服装壳体裁切拓扑保持，独立悬浮的领边环替换为同一衣壳的连续绑定深度场和逐像素周期罗纹，高度基于同一裁切面。第一次候选存在小缺口，量化发现三个裁切顶点的面积加权法向模长低于旧 1e-8 截断阈值；在 2.2 mm 目标下实际最小外移仅约 0.025 mm。修复法向归一化（非退化法向严格单位化）后，真实语音缓存 142 帧、全部 238 个裁切边点的外移长度范围 2.199943–2.200057 mm，衣壳 17,330 三角面。距离正确不代表布料没有体积交叠；没有全帧碰撞证明。
+
+均匀材质诊断 `output/neck-diagnostic/uniform-front.png` 和 `uniform-side.png` 显示部分颈部阴影来自现有几何/灯光。照片权重降低候选 `output/reference-fitted-collar/neck-color-trial.png` 损失低颈皮肤结构且未解决过渡问题，拒绝保留。耳、颈和毛发的本批几何保持不变。
+
+复用上一批命令追加 `--fitted-collar`，正面 1440²/96 spp/120,000 根发丝；第55帧新姿态实际渲染 900²/48 spp/90,000 根，输出 `output/reference-fitted-collar-final-pose/portrait.png`。同机位正面和三分之二角度比较见 `output/reference-fitted-collar-final/collar-ab.png`，后者前后均 900²/48 spp。新图不是电影级验收完成。新增回归包含跨周期边界的纹理场及亚毫米裁切三角形单位法向，公开仅提交源码及验证记录。
+
+最终视觉仍可见正面领口很小的黑点以及侧边浅缝：单位法向修复消除了已确认的数值错误，但没有证据证明所有视觉缺口来自该错误；仍需检查接触区域及壳体交叠。新方案总体降低旧悬浮环的塑料管观感，不宣称彻底消缝。31 个 Python 测试和 2 个 Node 测试通过。
