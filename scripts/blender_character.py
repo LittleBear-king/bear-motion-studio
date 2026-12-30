@@ -1,7 +1,8 @@
 """Headless Blender Cycles renderer for the synthetic GNM Body cache.
-All grooming and materials are original procedural art, not a scan or a likeness.
+Optional auditable local reference projections; default procedural character.
 """
 import argparse
+import hashlib
 from pathlib import Path
 import math
 import bpy
@@ -26,9 +27,9 @@ def material(name,color,roughness=.45,sss=0,transmission=0,ior=1.45):
 def skin():
     m,b=material("Skin / procedural albedo + SSS",(.36,.185,.124),.46,.14)
     nodes=m.node_tree.nodes; links=m.node_tree.links
-    coord=nodes.new("ShaderNodeTexCoord")
+    coord=nodes.new("ShaderNodeAttribute");coord.attribute_name="rest_position"
     coarse=nodes.new("ShaderNodeTexNoise");coarse.inputs["Scale"].default_value=38;coarse.inputs["Detail"].default_value=3
-    links.new(coord.outputs["Object"],coarse.inputs["Vector"])
+    links.new(coord.outputs["Vector"],coarse.inputs["Vector"])
     ramp=nodes.new("ShaderNodeValToRGB")
     ramp.color_ramp.elements[0].position=.22;ramp.color_ramp.elements[0].color=(.21,.084,.057,1)
     ramp.color_ramp.elements[1].position=.80;ramp.color_ramp.elements[1].color=(.37,.185,.115,1)
@@ -40,7 +41,7 @@ def skin():
     cloth=nodes.new("ShaderNodeMixRGB");cloth.inputs[2].default_value=(.025,.075,.12,1)
     links.new(collar.outputs["Fac"],cloth.inputs[0]);links.new(mix.outputs[0],cloth.inputs[1]);links.new(cloth.outputs[0],b.inputs["Base Color"])
     micro=nodes.new("ShaderNodeTexNoise");micro.inputs["Scale"].default_value=1050;micro.inputs["Detail"].default_value=2
-    links.new(coord.outputs["Object"],micro.inputs["Vector"])
+    links.new(coord.outputs["Vector"],micro.inputs["Vector"])
     bump=nodes.new("ShaderNodeBump");bump.inputs["Strength"].default_value=.2;bump.inputs["Distance"].default_value=.00012
     links.new(micro.outputs["Fac"],bump.inputs["Height"]);links.new(bump.outputs["Normal"],b.inputs["Normal"])
     rough=nodes.new("ShaderNodeMapRange");rough.inputs["To Min"].default_value=.38;rough.inputs["To Max"].default_value=.57
@@ -51,12 +52,12 @@ def fabric(name,color):
     m,b=material(name,color,.8)
     n=m.node_tree.nodes;l=m.node_tree.links
     noise=n.new("ShaderNodeTexNoise");noise.inputs["Scale"].default_value=1100;noise.inputs["Detail"].default_value=1
-    tex=n.new("ShaderNodeTexCoord");l.new(tex.outputs["Object"],noise.inputs["Vector"])
+    tex=n.new("ShaderNodeAttribute");tex.attribute_name="rest_position";l.new(tex.outputs["Vector"],noise.inputs["Vector"])
     bump=n.new("ShaderNodeBump");bump.inputs["Strength"].default_value=.2;bump.inputs["Distance"].default_value=.0002
     l.new(noise.outputs["Fac"],bump.inputs["Height"]);l.new(bump.outputs["Normal"],b.inputs["Normal"])
     return m
 
-def hair_material():
+def hair_material(natural=False):
     m=bpy.data.materials.new("Hair / melanin fibre BSDF");m.use_nodes=True
     nodes=m.node_tree.nodes;links=m.node_tree.links
     output=nodes.get("Material Output")
@@ -69,6 +70,14 @@ def hair_material():
     node.inputs["Roughness"].default_value=.44
     if "Random Color" in node.inputs:node.inputs["Random Color"].default_value=.17
     if "Random Roughness" in node.inputs:node.inputs["Random Roughness"].default_value=.12
+    if natural:
+        info=nodes.new("ShaderNodeHairInfo");ramp=nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].color=(.0025,.0016,.001,1)
+        ramp.color_ramp.elements[1].color=(.012,.006,.0028,1)
+        links.new(info.outputs["Random"],ramp.inputs["Fac"]);links.new(ramp.outputs["Color"],node.inputs["Color"])
+        node.inputs["Reflection"].default_value=.27
+        node.inputs["Secondary Reflection"].default_value=.22
+        node.inputs["Roughness"].default_value=.46
     links.new(node.outputs[0],output.inputs["Surface"])
     return m
 
@@ -110,7 +119,7 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept"):
         clump=.5+.5*np.sin(root[:,0]*116+root[:,1]*72+root[:,2]*93)
         length=rng.uniform(.005,.014,count)+side*(.008+.025*clump)*rng.uniform(.75,1.2,count)
         height=.0008+side*(.005+.010*clump)
-    if not brows and style=="parted":
+    if not brows and style in {"parted","natural","reference"}:
         # Asymmetric discontinuity at a narrow side part, local guide-clump
         # fields and a shorter temple taper. All strands are native curves.
         part=-.025+.10*(root[:,1]+.02)
@@ -121,15 +130,28 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept"):
         sweep+=rng.normal(0,.12,(count,3))
         length=rng.uniform(.004,.009,count)+top*(.023+.032*clump)*rng.uniform(.82,1.2,count)
         height=.0007+top*(.009+.012*clump)
-        flyaway=rng.random(count)<.028
+        flyaway=rng.random(count)<(.007 if style=="reference" else .028)
         length[flyaway]*=1.20
         height[flyaway]*=1.8
+        if style in {"natural","reference"}:
+            # Shorter crown and temples, irregular curl/stagger; less cap-like volume.
+            length*=rng.uniform(.68,.94,count);height*=rng.uniform(.56,.85,count)
+            fly=rng.random(count)<.012;height[fly]*=1.34
+            sweep+=rng.normal(0,.10,(count,3))
+        if style=="reference":
+            front=np.clip((-root[:,1]-.015)/.085,0,1)
+            # Photographic side-swept fringe: longer at the anterior crown,
+            # short temple roots, projected image is used only for hairline.
+            sweep[:,1]+=-1.55*front*top
+            sweep[:,0]+=.24*front*top
+            length*=1+.26*front*top
+            height*=1+.08*front*top
     tangent=sweep-norm*np.sum(sweep*norm,axis=1)[:,None]
     tangent/=np.maximum(np.linalg.norm(tangent,axis=1)[:,None],1e-7)
-    s=np.linspace(0,1,11 if style=="parted" and not brows else 7)[None,:,None]
+    s=np.linspace(0,1,13 if style in {"natural","reference"} and not brows else 11 if style=="parted" and not brows else 7)[None,:,None]
     h=np.asarray(height).reshape(-1,1,1)
     cross_tangent=np.cross(norm,tangent)
-    wiggle=rng.normal(0,.0010 if brows else .0028,count)[:,None,None]*np.sin(s*2*np.pi)
+    wiggle=rng.normal(0,.0010 if brows or style=="reference" else .0028,count)[:,None,None]*np.sin(s*2*np.pi)
     offsets=norm[:,None,:]*(.00012+h*np.sin(s*np.pi*.8))+tangent[:,None,:]*length[:,None,None]*s+cross_tangent[:,None,:]*wiggle
     # Taper radius at tip; independent strand variability.
     radii=rng.uniform(.000023,.000038,count)[:,None]*(1-.86*s[:,:,0])
@@ -165,12 +187,19 @@ def setup_camera(scene,shot):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--cache",type=Path,default=Path("assets/character-cache.npz"))
+    p.add_argument("--garment-cache",type=Path,help="Optional separately skinned CC0 clothing cache")
     p.add_argument("--shot",choices=("portrait","body"),default="portrait")
     p.add_argument("--size",type=int,default=1024)
     p.add_argument("--samples",type=int,default=96)
     p.add_argument("--hair",type=int,default=22000)
-    p.add_argument("--groom-style",choices=("swept","parted"),default="swept")
+    p.add_argument("--groom-style",choices=("swept","parted","natural"),default="swept")
     p.add_argument("--cc0-skin",action="store_true",help="Optional audited CC0 diffuse projection")
+    p.add_argument("--scan-fit",type=Path,help="Use multi-channel licensed scan shading with matching fitted identity")
+    p.add_argument("--photo-fit",type=Path,help="Use the official GNM photo projection")
+    p.add_argument("--photo-reference",type=Path,default=Path("assets/reference/front.png"))
+    p.add_argument("--photo-map",type=Path,default=Path("assets/reference/photo-body-identity.npz"))
+    p.add_argument("--photo-side-fit",type=Path)
+    p.add_argument("--photo-side-reference",type=Path)
     p.add_argument("--frame",type=int,default=14)
     p.add_argument("--animation",action="store_true")
     p.add_argument("--start",type=int,default=0)
@@ -198,45 +227,141 @@ def main():
     scene.world.node_tree.nodes["Background"].inputs[1].default_value=.24
     mesh=bpy.data.meshes.new("GNM Body 37k");mesh.from_pydata(rest.tolist(),[],faces.tolist());mesh.update()
     obj=bpy.data.objects.new("Bear synthetic performer",mesh);bpy.context.collection.objects.link(obj)
+    rest_attr=mesh.attributes.new(name="rest_position",type="FLOAT_VECTOR",domain="POINT")
+    rest_attr.data.foreach_set("vector",rest.astype(np.float32).ravel())
     for m in build_materials():mesh.materials.append(m)
     mesh.polygons.foreach_set("material_index",material_ids.astype(np.int32))
     scalp_attr=mesh.attributes.new(name="scalp_weight",type="FLOAT",domain="POINT")
     scalp_weights=c["scalp_weight"].copy()
-    if a.groom_style=="parted":
+    if a.groom_style in {"parted","natural","reference"}:
         part=-.025+.10*(rest[:,1]+.02)
         gap=np.exp(-.5*((rest[:,0]-part)/.0017)**2)*np.clip((rest[:,2]-1.65)/.025,0,1)
         scalp_weights*=1-.58*gap
+    if a.groom_style=="natural":
+        threshold=1.545+.101*np.clip((-rest[:,1]+.06)/.20,0,1)
+        irregular=.0032*np.sin(77*rest[:,0])+.0014*np.sin(183*rest[:,0]+1.2)
+        w=np.clip((rest[:,2]-threshold-irregular+.004)/.008,0,1)
+        scalp_weights*=w*w*(3-2*w)
     scalp_attr.data.foreach_set("value",scalp_weights)
     collar_attr=mesh.attributes.new(name="collar_weight",type="FLOAT",domain="POINT")
     collar_attr.data.foreach_set("value",c["collar_weight"])
     mesh.polygons.foreach_set("use_smooth",np.ones(len(faces),dtype=bool))
+    photo_hair=None;photo_visibility=None
+    if sum(map(bool,(a.cc0_skin,a.scan_fit,a.photo_fit)))>1:raise ValueError("Choose a single skin source")
+    if a.photo_fit:
+        from photo_material import bind_photo
+        from scan_material import bind_eyes
+        photo_hair,photo_visibility=bind_photo(obj,c,a.photo_fit,a.photo_reference,a.photo_map,a.photo_side_fit,a.photo_side_reference)
+        bind_eyes(obj,c)
+        # Replace front hairline where the fitted photograph provides evidence.
+        th=1.545+.101*np.clip((-rest[:,1]+.06)/.20,0,1)
+        zone=(abs(rest[:,2]-th)<.006)&(rest[:,1]<-.025)
+        w=photo_visibility*zone
+        scalp_weights=scalp_weights*(1-w)+photo_hair*w
+        mesh.attributes["scalp_weight"].data.foreach_set("value",np.clip(scalp_weights,0,1).astype(np.float32))
+    if a.scan_fit:
+        from scan_material import bind_scan, bind_eyes
+        bind_scan(obj,c,a.scan_fit)
+        bind_eyes(obj,c)
     if a.cc0_skin:
         from apply_cc0_skin import bind_cc0_skin
         print(bind_cc0_skin(obj,c,Path("assets/skin-source/body.npz"),Path("assets/skin-source/skin.jpg"),Path("assets/models/gnm_body.npz")),flush=True)
     # A separate raised knit collar hides the material transition and follows the neck.
     cv=[];cf=[];segments=72
-    for height,rx,ry in ((1.448,.088,.070),(1.455,.082,.071),(1.464,.074,.070),(1.472,.070,.069)):
+    collar_profile=((1.444,.081,.067),(1.449,.078,.065),(1.458,.074,.065),(1.464,.072,.064)) if a.groom_style=="natural" else ((1.448,.088,.070),(1.455,.082,.071),(1.464,.074,.070),(1.472,.070,.069))
+    for height,rx,ry in collar_profile:
         for i in range(segments):
             ang=2*np.pi*i/segments;cv.append((rx*np.cos(ang),-.022+ry*np.sin(ang),height))
     for ring in range(3):
         for i in range(segments):
             j=(i+1)%segments;cf.append((ring*segments+i,ring*segments+j,(ring+1)*segments+j,(ring+1)*segments+i))
     cm=bpy.data.meshes.new("Tailored collar mesh");cm.from_pydata(cv,[],cf);cm.update()
+    collar_rest=cm.attributes.new(name="rest_position",type="FLOAT_VECTOR",domain="POINT");collar_rest.data.foreach_set("vector",np.asarray(cv,np.float32).ravel())
     collar=bpy.data.objects.new("Knit collar",cm);bpy.context.collection.objects.link(collar)
-    cm.materials.append(fabric("Ribbed collar",(.025,.075,.12)))
+    cm.materials.append(fabric("Ribbed collar",(.021,.024,.032) if a.groom_style=="natural" else (.025,.075,.12)))
     collar.modifiers.new("Knit thickness","SOLIDIFY").thickness=.0015
     for poly in cm.polygons:poly.use_smooth=True
     cv=np.asarray(cv,np.float32)
     neck_anchor=np.flatnonzero((rest[:,2]>1.435)&(rest[:,2]<1.475)&(np.abs(rest[:,0])<.085))[::4]
     neck_center=rest[neck_anchor].mean(0)
     rng=np.random.default_rng(2026)
-    hmat=hair_material()
-    g=groom(rest,faces,c["scalp"],a.hair,rng,style=a.groom_style)
+    hmat=hair_material(a.groom_style=="natural")
+    scalp_ids=c["scalp"]
+    if a.groom_style=="natural":
+        cent=rest[faces[scalp_ids]].mean(1)
+        th=1.545+.101*np.clip((-cent[:,1]+.06)/.20,0,1)
+        irregular=.0032*np.sin(77*cent[:,0])+.0014*np.sin(183*cent[:,0]+1.2)
+        scalp_ids=scalp_ids[cent[:,2]>=th+irregular-.001]
+        skin_tree=mesh.materials[0].node_tree
+        cloth_mix=next(l.to_node for l in skin_tree.links if l.from_node.bl_idname=="ShaderNodeAttribute" and l.from_node.attribute_name=="collar_weight")
+        cloth_mix.inputs[2].default_value=(.020,.025,.039,1)
+        for mat in mesh.materials:
+            if mat.name in {"Tech jacket","Technical trousers"}:
+                mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value=(.020,.025,.039,1)
+    if photo_hair is not None:
+        selected=np.zeros(len(faces),bool);selected[scalp_ids]=True
+        center=rest[faces].mean(1)
+        threshold=1.545+.101*np.clip((-center[:,1]+.06)/.20,0,1)
+        band=(abs(center[:,2]-threshold)<.006)
+        front=(photo_visibility[faces].mean(1)>.65)&band&(center[:,1]<-.025)
+        observed=(photo_hair[faces].mean(1)>.40)
+        selected[front]=observed[front]
+        selected &= material_ids==0
+        scalp_ids=np.flatnonzero(selected)
+    g=groom(rest,faces,scalp_ids,a.hair,rng,style="reference" if a.photo_fit else a.groom_style)
     hair=create_hair("Scalp groom",g,hmat)
-    b=groom(rest,faces,c["brows"],1100,rng,brows=True)
+    b=groom(rest,faces,c["brows"],180 if a.photo_fit else 1100,rng,brows=True)
     eyebrow=create_hair("Eyebrow strands",b,hmat)
+    lashes=None
+    if a.groom_style=="natural":
+        from eyelash_groom import lash_groom,triangle_frames
+        lash=lash_groom(rest,faces,material_ids,rng)
+        lash_obj=create_hair("Eyelid-rooted eyelashes",lash,hmat)
+        root_f,root_w,offsets,_,_=lash
+        frames0=triangle_frames(rest[root_f])
+        lash_local=offsets@np.swapaxes(frames0,-1,-2)
+        lashes=(lash_obj,root_f,root_w,lash_local)
+        print(f"{len(root_f)} eyelid-rooted lashes",flush=True)
+    garments=[]
+    if a.garment_cache:
+        gc=np.load(a.garment_cache,allow_pickle=False)
+        if str(gc["character_cache_sha256"])!=hashlib.sha256(a.cache.read_bytes()).hexdigest():
+            raise ValueError("Garment/character animation cache mismatch")
+        if int(gc["fps"])!=fps:raise ValueError("Garment frame rate mismatch")
+        from apply_cc0_skin import validate
+        hashes={"shirt":"ee8801d73c466ed9c74d00202a06e6ba6e3494a01a7cea91e226199fffdb6c27",
+                "shoes":"8cdcbcb3f489413e8c7a72c1a15e600b52a8aa24b1df9716a040991784a350bd"}
+        for name,hash_value in hashes.items():
+            tex_path=Path(f"assets/skin-source/{name}.jpg");validate(tex_path,hash_value)
+            gr,gv,gf,gu=[gc[name+"_"+key] for key in ("rest","verts","faces","uv")]
+            if len(gv)!=len(frames):raise ValueError("Garment frame count mismatch")
+            gm=bpy.data.meshes.new(f"CC0 {name} independent geometry");gm.from_pydata(gr.tolist(),[],gf.tolist());gm.update()
+            go=bpy.data.objects.new(f"CC0 {name}",gm);bpy.context.collection.objects.link(go)
+            layer=gm.uv_layers.new(name="GarmentUV");layer.data.foreach_set("uv",gu.astype(np.float32).ravel())
+            ra=gm.attributes.new(name="rest_position",type="FLOAT_VECTOR",domain="POINT");ra.data.foreach_set("vector",gr.astype(np.float32).ravel())
+            gm.polygons.foreach_set("use_smooth",np.ones(len(gf),bool))
+            mat=fabric(f"CC0 {name} textured fabric",(.035,.04,.055));nodes=mat.node_tree.nodes;links=mat.node_tree.links
+            tex=nodes.new("ShaderNodeTexImage");tex.image=bpy.data.images.load(str(tex_path.resolve()),check_existing=True);tex.image.pack()
+            uvn=nodes.new("ShaderNodeUVMap");uvn.uv_map=layer.name
+            links.new(uvn.outputs["UV"],tex.inputs["Vector"]);links.new(tex.outputs["Color"],nodes.get("Principled BSDF").inputs["Base Color"])
+            gm.materials.append(mat);garments.append((gm,gv))
+        # Preserve body mesh topology for photo/face and attachment checks. Only
+        # hide garment-covered material slots; no claim of cloth collision sim.
+        for mat in mesh.materials:
+            if mat.name in {"Tech jacket","Technical trousers","Shoes"}:
+                n=mat.node_tree.nodes;l=mat.node_tree.links
+                transparent=n.new("ShaderNodeBsdfTransparent");l.new(transparent.outputs[0],n.get("Material Output").inputs["Surface"])
+        collar.hide_render=True
+        mesh.attributes["collar_weight"].data.foreach_set("value",np.zeros(len(rest),np.float32))
+        # Preserve skin at the open shirt neckline, hidden below the cloth.
+        centroid=rest[faces].mean(1)
+        exposed=(material_ids==10)&(centroid[:,2]>1.34)&(centroid[:,2]<1.53)&(abs(centroid[:,0])<.078)&(centroid[:,1]<-.018)
+        bodymat=material_ids.astype(np.int32).copy();bodymat[exposed]=0
+        mesh.polygons.foreach_set("material_index",bodymat)
+        print("Independent CC0 clothing and shoe meshes bound",flush=True)
     # Studio floor; costume is intentionally fully clothed and the shot stays non-explicit.
-    profile=[(-30,-.009),(1.6,-.009),(1.95,.022),(2.23,.13),(2.47,.35),(2.64,.72),(2.7,1.1),(2.7,8)]
+    floor_z=min(-.009, min(float(v[...,2].min()) for _,v in garments)-.003) if garments else -.009
+    profile=[(-30,floor_z),(1.6,floor_z),(1.95,.022),(2.23,.13),(2.47,.35),(2.64,.72),(2.7,1.1),(2.7,8)]
     fv=[(x,y,z) for y,z in profile for x in (-30,30)]
     ff=[(2*i,2*i+1,2*i+3,2*i+2) for i in range(len(profile)-1)]
     fm=bpy.data.meshes.new("Curved studio cyclorama");fm.from_pydata(fv,[],ff);fm.update()
@@ -254,6 +379,12 @@ def main():
         area("Softbox fill",(2.6,-2.2,2.0),target,170,3.2,(.78,.88,1))
         area("Rim",(0.0,2.1,3.0),target,280,2.1,(.72,.84,1))
     setup_camera(scene,a.shot)
+    if a.shot=="portrait" and a.groom_style=="natural":
+        scene.camera.location=(.16,-.95,1.61);focus=Vector((0,-.025,1.58))
+        scene.camera.rotation_euler=(focus-scene.camera.location).to_track_quat("-Z","Y").to_euler()
+        scene.camera.data.dof.focus_distance=(focus-scene.camera.location).length
+        scene.camera.data.dof.aperture_fstop=8
+        scene.camera.data.lens=88
     if a.shot=="portrait" and a.widescreen:scene.camera.data.lens=43
     root_track=None
     if a.follow_root:
@@ -266,10 +397,22 @@ def main():
     scene.view_settings.view_transform="AgX"
     scene.view_settings.exposure=-.45
     stable=np.unique(faces[c["scalp"]].ravel())[::4];base=rest[stable]-rest[stable].mean(0)
+    correction=None
+    if a.photo_fit:
+        from oral_clearance import cavity_offset
+        correction=cavity_offset(rest,faces,material_ids)
     def pose(i):
-        v=frames[i];mesh.vertices.foreach_set("co",v.ravel());mesh.update()
+        v=frames[i]
+        if correction is not None:
+            posed=v[stable]-v[stable].mean(0)
+            u,_,vt=np.linalg.svd(base.T@posed)
+            if np.linalg.det(u@vt)<0:u[:,-1]*=-1
+            v=v+correction@(u@vt)
+        mesh.vertices.foreach_set("co",v.ravel());mesh.update()
         if root_track is not None:
             for node,initial in follow:node.location=initial+Vector(root_track[i])
+        for garment,gv in garments:
+            garment.vertices.foreach_set("co",gv[i].ravel());garment.update()
         # Keep the garment and hair attached to their corresponding posed region.
         current_neck=v[neck_anchor].mean(0)
         un,_,vtn=np.linalg.svd((rest[neck_anchor]-neck_center).T@(v[neck_anchor]-current_neck))
@@ -285,6 +428,13 @@ def main():
             roots=(v[f]*w[:,:,None]).sum(1)
             pos=(roots[:,None,:]+offsets@r).astype(np.float32)
             hair_obj.data.attributes["position"].data.foreach_set("vector",pos.ravel());hair_obj.data.update_tag()
+        if lashes is not None:
+            lash_obj,root_f,root_w,local=lashes
+            roots=(v[root_f]*root_w[:,:,None]).sum(1)
+            local_frame=triangle_frames(v[root_f])
+            pos=(roots[:,None,:]+local@local_frame).astype(np.float32)
+            lash_obj.data.attributes["position"].data.foreach_set("vector",pos.ravel())
+            lash_obj.data.update_tag()
         bpy.context.view_layer.update()
     a.dest.mkdir(parents=True,exist_ok=True)
     if a.animation:
@@ -295,5 +445,5 @@ def main():
     else:
         pose(a.frame);scene.render.filepath=str((a.dest/f"{a.shot}.png").resolve());bpy.ops.render.render(write_still=True)
         bpy.ops.wm.save_as_mainfile(filepath=str((a.dest/f"{a.shot}.blend").resolve()))
-    print(f"Cycles OPTIX; {len(rest)} vertices; {a.hair}+1100 fibres; {scene.render.resolution_x}x{scene.render.resolution_y}; {a.samples}spp")
+    print(f"Cycles OPTIX; {len(rest)} vertices; {a.hair}+{180 if a.photo_fit else 1100} brow fibres; {scene.render.resolution_x}x{scene.render.resolution_y}; {a.samples}spp")
 if __name__=="__main__":main()

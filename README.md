@@ -222,3 +222,9 @@ AUDIO=assets/mfa-real-corpus/speech.wav GRID=output/mfa-real-result/speech.TextG
 ```
 
 首次部署可根据 [MFA官方安装](https://montreal-forced-aligner.readthedocs.io/en/v3.3.10/installation.html) 在独立项目环境中执行 conda-forge 安装，并用 `mfa model download acoustic mandarin_mfa` / `mfa model download dictionary mandarin_china_mfa` 下载 CC BY 4.0 模型。Tree 已验证的是目录批处理对齐路径（单文件入口有上游兼容问题）。输入文件内容与对齐结果须对应；使用相同 WAV 重算和抽取几何间距是独立的两个验收环节，时长相等不证明嘴唇准确。动画与毛发、皮肤仍须单独做艺术验收。
+
+### 双视角人物外观重建（本机已渲染）
+
+增加 GNM Prediction 正面/侧面共享身份、Head/Body 精确拓扑对应、稳定绑定空间材质坐标、遮挡感知照片投影、独立眼球/睫毛、独立骨骼驱动服装和口腔内部表面纠正。使用虚构人物图作为设计参考，不依赖在线照片或真人生物身份。可选的授权扫描细节分支独立于照片分支。
+
+完整复现命令、来源和真实验收数值见 [照片参考角色验证](docs/verification-photo-character.md)。仍未达到电影级，特别是发际、耳颈、口腔表面、布料碰撞和连续表情，需要逐项视觉验收；本地资产与输出不会随代码提交。

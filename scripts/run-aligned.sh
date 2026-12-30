@@ -21,7 +21,7 @@ PYTHONPATH="$PWD/assets/vendor/GNM" "$GNM_PYTHON" -B scripts/prepare_character.p
 N=$("$GNM_PYTHON" -B -c 'import numpy as np,sys;print(len(np.load(sys.argv[1])["verts"]))' "$OUT/cache.npz")
 CUT=$((N*2/5))
 BLENDER=.blender-venv/bin/python
-opts=(--cache "$OUT/cache.npz" --size "$SIZE" --samples "$SAMPLES" --hair "$HAIR" --groom-style parted --cc0-skin --animation --widescreen --dest "$OUT/frames")
+opts=(--cache "$OUT/cache.npz" --size "$SIZE" --samples "$SAMPLES" --hair "$HAIR" --groom-style parted --cc0-skin --animation --widescreen --frame 0 --dest "$OUT/frames")
 "$BLENDER" -B scripts/blender_character.py "${opts[@]}" --shot body --start 0 --end "$CUT" >"$OUT/body.log" 2>&1
 "$BLENDER" -B scripts/blender_character.py "${opts[@]}" --shot portrait --start "$CUT" --end "$N" >"$OUT/portrait.log" 2>&1
 python3 -B - "$OUT/frames" "$N" <<'PY'
@@ -33,4 +33,5 @@ if sorted(x.name for x in p.glob("frame_*.png")) != [f"frame_{i:04d}.png" for i 
 PY
 "$FFMPEG" -hide_banner -loglevel error -y -framerate 24 -i "$OUT/frames/frame_%04d.png" -i "$AUDIO" -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart -shortest "$OUT/film.mp4"
 "$FFMPEG" -hide_banner -i "$OUT/film.mp4" -f null - >"$OUT/decode.log" 2>&1
+grep -Eq "frame= *$N([^0-9]|$)" "$OUT/decode.log"
 echo "$OUT/film.mp4"

@@ -27,13 +27,32 @@ def main():
     p.add_argument("--openxr",type=Path,default=Path.home()/".cache/gnm/models/v4_0/gnm_openxr_head.npz")
     p.add_argument("--cues",type=Path,default=Path("output/speech.json"))
     p.add_argument("--audio",type=Path,help="Required when cue file binds exact WAV by SHA256")
+    p.add_argument("--identity",type=Path,help="Optional local fitted GNM neutral identity")
     p.add_argument("--fps",type=int,default=24)
+    p.add_argument("--gaze-yaw",type=float,default=None,help="Art-directed eye yaw in radians")
+    p.add_argument("--gaze-pitch",type=float,default=0.,help="Art-directed eye pitch in radians")
+    p.add_argument("--acting-style",choices=("demo","natural"),default="demo")
     p.add_argument("--dest",type=Path,default=Path("assets/character-cache.npz"))
     a=p.parse_args()
     body=checked(a.body,BODY_HASH); head=checked(a.head,HEAD_HASH); ox=checked(a.openxr,OPENXR_HASH)
     if list(head.expression_names)!=list(body.expression_names):raise RuntimeError("Face expression basis mismatch")
     converter=OpenXRToPCAConverter(head,ox)
+    identity=np.zeros(body.identity_dim,np.float32)
+    bind_residual=np.zeros_like(body.template_vertex_positions,np.float32)
+    joint_residual=np.zeros_like(body.template_joint_positions,np.float32)
+    if a.identity:
+        data=np.load(a.identity,allow_pickle=False)
+        identity=np.asarray(data["identity"],np.float32)
+        if str(data["model_sha256"])!=BODY_HASH or identity.shape!=(body.identity_dim,) or not np.isfinite(identity).all():
+            raise ValueError("Invalid or mismatched GNM identity")
+        if "bind_residual" in data:
+            bind_residual=np.asarray(data["bind_residual"],np.float32)
+            joint_residual=np.asarray(data["joint_residual"],np.float32)
+            if bind_residual.shape!=body.template_vertex_positions.shape or joint_residual.shape!=body.template_joint_positions.shape or not np.isfinite(bind_residual).all() or not np.isfinite(joint_residual).all():
+                raise ValueError("Invalid residual geometry")
     cues=json.loads(a.cues.read_text())
+    if not all(math.isfinite(x) and abs(x)<=.4 for x in (a.gaze_yaw or 0.,a.gaze_pitch)):
+        raise ValueError("Invalid art-directed gaze angle")
     if not math.isfinite(cues["duration"]) or cues["duration"]<=0 or a.fps<=0:
         raise ValueError("Invalid duration or fps")
     prev=-1.
@@ -76,10 +95,34 @@ def main():
         world[i,j["neck"],1]=-.06*g
         world[i,j["head"],0]=.08*math.sin(2*math.pi*u)
         world[i,j["head"],1]=.11*math.sin(math.pi*u)
+        if a.acting_style=="natural":
+            # Lower relaxed arms at rest, raise one forearm for explanation.
+            world[i,j["right_arm"],2]=.68-.39*g
+            world[i,j["left_arm"],2]=-.68+.10*g
+            world[i,j["right_elbow"],0]=-.16-.53*g
+            world[i,j["left_elbow"],0]=-.10
+            world[i,j["right_hand"],1]=.06*g
+        # Small independent binocular gaze, compensating scripted head yaw.
+        if a.gaze_yaw is not None:
+            for eye in ("left_eye","right_eye"):
+                world[i,j[eye],1]=a.gaze_yaw-world[i,j["head"],1] + .018*math.sin(2*math.pi*t/.89)
+                world[i,j[eye],0]=a.gaze_pitch-world[i,j["head"],0]*.7
     bone=body.world_aligned_to_bone_aligned_rotations(world)
+    if a.acting_style=="natural":
+        for side in ("left","right"):
+            for finger in ("index","middle","ring","pinky"):
+                for k,flexion in ((1,.12),(2,.24),(3,.18)):
+                    name=f"{side}_hand_{finger}_{k}"
+                    if name in j:bone[:,j[name],0]=flexion
     expr=converter(weights)
-    verts=np.asarray(body(expression=expr,rotations=bone),np.float32)
-    rest=np.asarray(body.template_vertex_positions,np.float32)
+    repeated=np.broadcast_to(identity,(nframes,len(identity)))
+    if np.any(bind_residual):
+        bind=body.vertex_positions_bind_pose(repeated,expr)+bind_residual
+        joints=body.joint_positions_bind_pose(repeated)+joint_residual
+        verts=np.asarray(body.vertex_positions_world(bind,joints,bone,np.zeros((nframes,3),np.float32)),np.float32)
+    else:
+        verts=np.asarray(body(identity=repeated,expression=expr,rotations=bone),np.float32)
+    rest=np.asarray(body(identity=identity),np.float32)+bind_residual
     faces=np.asarray(body.triangles,np.int32)
     # Keep the underlying body fully clothed with fitted fabric regions; no photo-derived assets.
     centers=rest[faces].mean(axis=1)
@@ -112,8 +155,8 @@ def main():
     if nframes<2 or np.max(np.linalg.norm(verts[-1]-verts[nframes//2],axis=1))<.01:raise RuntimeError("No body movement")
     if not np.any(scalp):raise RuntimeError("Empty scalp")
     a.dest.parent.mkdir(parents=True,exist_ok=True)
-    np.savez_compressed(a.dest,verts=verts,rest=rest,faces=faces,materials=ids,material_names=np.array(MATERIALS),scalp=np.flatnonzero(scalp),scalp_weight=scalp_weight,collar_weight=collar_weight,brows=brows,weights=weights,rotation=bone,fps=np.array(a.fps),times=ts,head_indices=body.vertex_group_indices("head"))
-    report={"vertices":len(rest),"triangles":len(faces),"joints":body.num_joints,"frames":nframes,"fps":a.fps,"audio_seconds":cues["duration"],"scalp_triangles":int(scalp.sum()),"expression_channels":ox.expression_dim,"scope":"synthetic average GNM body, authored standing gesture, art-directed viseme weights from supplied cue times; no real-person reconstruction or mocap"}
+    np.savez_compressed(a.dest,verts=verts,rest=rest,faces=faces,materials=ids,material_names=np.array(MATERIALS),scalp=np.flatnonzero(scalp),scalp_weight=scalp_weight,collar_weight=collar_weight,brows=brows,weights=weights,rotation=bone,fps=np.array(a.fps),times=ts,head_indices=body.vertex_group_indices("head"),identity=identity)
+    report={"vertices":len(rest),"triangles":len(faces),"joints":body.num_joints,"frames":nframes,"fps":a.fps,"audio_seconds":cues["duration"],"scalp_triangles":int(scalp.sum()),"expression_channels":ox.expression_dim,"scope":"GNM body with optional local anatomical reference identity; authored standing gesture, art-directed viseme weights from supplied cue times; no certified identity reproduction or mocap"}
     a.dest.with_suffix(".json").write_text(json.dumps(report,indent=2)+"\n")
     print(json.dumps(report))
 if __name__=="__main__":main()

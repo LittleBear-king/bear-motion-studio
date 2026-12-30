@@ -1,0 +1,50 @@
+# 照片参考驱动的三维人物：阶段验收
+
+2026-12-30，Tree / RTX 5060 Laptop GPU（8 GiB）、Blender 4.5.18 / Cycles OptiX。这里是实际运行记录，不是电影级质量认证。
+
+## 参考、许可和界限
+
+- 使用 Google GNM 官方 Prediction 和 v4 Body/Head 模型；上游源码固定在 `aa3c1150`。模型源：[GNM](https://github.com/google/GNM/blob/main/gnm/prediction/README.md)。模型文件、缓存与下载素材均不进 Git。
+- 设计参考为生成的虚构成年男性三联图，非实拍或真人身份克隆，原图本地 SHA-256 `3ca0ce4288773ba6e99e0fd2d49cbc23cb8d0944cee8d9ad3e42e4192d497888`。只使用其中正面和三分之二侧面两张 724×724 图共同估计身份。原图及分图均不入库。
+- 另一条备选扫描材质路径使用 [Lee Perry-Smith / Infinite Realities](https://github.com/mrdoob/three.js/blob/r188/examples/models/gltf/LeePerrySmith/LeePerrySmith_License.txt)，CC BY 3.0，原始扫描颜色、高频起伏、法线和高光参考；未经标定的高度强度并非实测物理位移。最终照片版未使用该扫描漫反射。
+- 服装来自 [MakeHuman CC0 示例](https://github.com/NVlabs/nanolize/blob/8e7d3a89d32c5876847bc0dd93efb474f0e287f9/nano-code2video/harness/THIRD_PARTY_LICENSES.md)；保留衬衫/鞋纹理与网格，文件本地哈希核对，不随仓库再分发。本阶段不是多视角真人扫描、ARKit 真值或布料动力学。
+
+## 重建及实际验收
+
+| 环节 | 观测结果 | 边界 |
+|---|---:|---|
+| GNM Head ↔ Body | 17,821 顶点精确双射；35,324 三角面集合一致 | 基于邻接标签细化及对称候选匹配，而不是假定编号一致 |
+| 两视角共享身份 | 253 身份系数；每视角独立表情、相机 | 拟合虚构设计图，非实机精度 |
+| 头身中性空间迁移 | 构造目标的留出皮肤点中位差 9.468 mm → 0 mm；P95 10.765 mm | 中位零由精确残差构造获得，不能解释为扫描误差；颈部渐变有残差 |
+| 连续颈部边界 | 110 点残差为零；三角面积非退化比例 100% | 未保证所有表情无自交 |
+| 眼关节位置 | 最大 3.199 mm 校正 | 按拟合中性头部对齐 |
+| 两视角照片覆盖 | 7,336 顶点有投影置信值；侧面混合超过 0.1 的 1,778 点 | 照片含原光照，非真正反照率；遮挡使用透视 Z-buffer |
+| 独立服装 | 衬衫 8,426 顶点、8,336 四边面；鞋 1,594 顶点、1,532 四边面 | 22 个源骨映射至 GNM，绑定同一缓存 SHA；尚无布料碰撞/模拟 |
+| 头部与皮肤 | 95,000 头发曲线、180 根眉毛、185 根睫毛 | 原生渲染曲线与独立眼球材质，非专业手工梳理 |
+| 口腔 | 材料 ID 图确证蓝色 mouth_sock 遮挡下唇；内部最多后退 12 mm，58 个共享边界点不移动 | 有限渲染纠正，不是口腔物理模型或实测闭唇 |
+| 稳定纹理 | 0/30/55 三个变形帧实际 mesh 的 rest_position、前/侧 UV 数组字节一致 | 非运动后的像素一致性保证 |
+| 输出 | 1440×1440 肖像 96 spp；1280×720 全身 48 spp | 保存 PNG、BLEND；实际视觉仍有耳朵、颈接缝、头发形状与眼神问题 |
+
+扫描参考的独立分支用 40 个人脸系数和空间留出集进行稳健拟合，739 留出点最近顶点距离中位数 4.155 → 3.702 mm、P95 8.546 → 7.769 mm。该数值仅为采样匹配指标，非真实身份或计量标定。
+
+## 本地复现（已存在的本机素材）
+
+```bash
+export GNM_PYTHON="$HOME/Work/gnm/GNM/.venv/bin/python"
+export PYTHONPATH="$PWD/assets/vendor/GNM:$PWD/scripts"
+# 将自己持有并允许使用的同一角色正、侧照片放在 multiview 目录。
+"$GNM_PYTHON" -B scripts/fit_photo_head.py --input assets/reference/multiview --landmarks vit_large --dest assets/reference/multi-fit
+"$GNM_PYTHON" -B scripts/head_body_correspondence.py --photo-fit assets/reference/multi-fit/00-front.npz --dest assets/reference/photo-body-multi.npz
+"$GNM_PYTHON" -B scripts/prepare_character.py --identity assets/reference/photo-body-multi.npz --audio output/kokoro.wav --cues output/kokoro-aligned.json --gaze-yaw .12 --gaze-pitch -.015 --acting-style natural --dest assets/character-photo-multi-natural-cache.npz
+"$GNM_PYTHON" -B scripts/fit_garments.py --cache assets/character-photo-multi-natural-cache.npz --identity assets/reference/photo-body-multi.npz --dest assets/garment-photo-multi-natural-cache.npz
+opts=(--cache assets/character-photo-multi-natural-cache.npz --garment-cache assets/garment-photo-multi-natural-cache.npz --groom-style natural --photo-fit assets/reference/multi-fit/00-front.npz --photo-reference assets/reference/multiview/00-front.png --photo-map assets/reference/photo-body-multi.npz --photo-side-fit assets/reference/multi-fit/01-threequarter.npz --photo-side-reference assets/reference/multiview/01-threequarter.png)
+.blender-venv/bin/python -B scripts/blender_character.py "${opts[@]}" --frame 0 --shot portrait --size 1440 --samples 96 --hair 95000 --dest output/photo-multi-final
+.blender-venv/bin/python -B scripts/blender_character.py "${opts[@]}" --frame 0 --shot body --size 1280 --samples 48 --hair 60000 --dest output/photo-multi-final
+.blender-venv/bin/python -B scripts/blender_character.py "${opts[@]}" --animation --start 22 --end 70 --shot portrait --size 768 --samples 32 --hair 70000 --dest output/photo-multi-motion/frames
+```
+
+实际渲染输出保留在本机 output 目录。建议下一阶段：对口腔与耳颈进行多视角表面遮挡诊断，改善几何而非仅换色；重建专用 PBR 反照率、粗糙度与微法线；手工/导向发束而非均匀曲线；衣物碰撞与二级动态；用真实口型参考验证表情，与固定相机、灯光进行 A/B 审查。已独立对齐一份有许可的真人普通话 WAV，5.904 秒、39 phones 区间，旧角色全片实际解码为 142 帧（24 fps，960×540）；去掉 FFmpeg `-shortest` 防止截掉最后一帧。不能据此宣称新角色口型已经达到真人级。
+
+回归：16 个 Python 测试、2 个 Node 测试通过。口腔内部纠正增加固定共享边界和拒绝异常拓扑测试；所有 Python 源文件 AST 解析、diff whitespace 检查通过。
+
+连续片段验收：实际渲染源帧 22–69（48 张 PNG，768×768，32 spp，24 fps），PCM 24 kHz 从第 22 帧对应样本开始裁 48,000 样本，H.264/AAC MP4 全量视频解码恰好 48 帧、2.00 秒，音轨解码成功。抽查开口、眨眼和闭嘴时刻，口腔大块异常已消失，但眨眼闭合、牙齿暴露、耳颈及发际仍需改造，尚非照片级动作。不是整段实拍，也不是新角色的真人语音驱动验证。
