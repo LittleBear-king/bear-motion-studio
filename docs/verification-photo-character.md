@@ -75,3 +75,31 @@ opts=(--cache assets/character-photo-multi-natural-cache.npz --garment-cache ass
 用户要求再优化发缝；同相机俯视旧版暴露出宽、直的亮色条带。保留既有照片蒙版与 120,000 根总数，新增静止空间有弧度的分缝场：有符号距离、4.2 mm 高斯带、冠部渐变；该场同时调节局部根采样概率、根部上升曲线、两侧的离缝方向与少量交叠短发。分缝两侧的根阴影渐变更强、中央不加额外染色，避免用整条黑纹掩盖问题。实际读取最终 BLEND 仍为 120,000 根，头皮染色最大实际值 0.5173。保留旧版和两轮候选。
 
 用完全一致的俯视机位、灯光、720²、32 spp 对比旧版与最终版，固定取显示图像 ROI `x=170:303,y=158:354`，显示亮度 >0.36 的像素由 2,026 降至 782（仅图像指标，受光照和局部根阴影共同影响，不能解释为物理裸露面积）。另实际生成 1440² 正面 96 spp 和 720² 三分之二侧视。图像和工程在 `output/photo-part-final/`，源码不包括渲染素材。曲率及带宽测试增加一项；22 个 Python 测试和 2 个 Node 测试通过。发型仍是程序毛发，尚无动态梳理仿真或电影级质量认证。
+
+## 参考图匹配专项（同日 14:10）
+
+用户指出当前三维人物与生成的参考图明显不一致。回查 Prediction 原始数据，发现此前只迁移 253 个身份参数，没有迁移 383 个拟合表情参数。正面拟合表情相对身份中性网格的最大顶点变位 6.149 mm；上唇中位 3.076 mm、最大 4.106 mm，下唇中位 2.407 mm、最大 3.246 mm，眼眶中位约 1.850 mm。新增可选 `--photo-expression-baseline` 迁移参考表情的绑定空间残差，依旧验证 17,821 双射顶点、35,324 三角面、110 零残差点与非退化面积。原身份拟合及旧版保留。该变换不是实测几何精度，且大表情基准不应直接叠加驱动。
+
+实际 0 帧 A/B：旧版唇部可见大面积浅白露齿，新版参考表情基线明显改善。实际眨眼 30 帧，使用眼白标识绿色的材质 ID、相同旧相机、相同 AgX 色彩设置、900²、8 spp，固定 ROI x=275:581,y=390:453，绿色显著像素数为旧身份峰值0.85时560、旧身份峰值1.0时327、参考表达基准峰值1.0时6。仅限该帧和影像指标，不能推广为零穿透、真实睑缘测量或全部驱动安全。`--blink-peak` 限制合法 [0,1] 区间，避免超范围强推变形。
+
+新增 `--photo-scan-detail`：在照片基色之上可选引入已授权 Lee Perry-Smith 扫描的高通 4K 高度、切线法线和镜面艺术重映射；保留照片颜色不应用其他身份的扫描颜色。实际映射中位最近距离 3.503 mm、P95 9.049 mm，7,077 顶点有详细层置信度，保护 2,982 眼口/眉等语义顶点；对相同近景 A/B 可见效果较轻，仍不等于真实 PBR 反照率恢复。与 `--scan-fit` 的完整扫描身份分支不同，只验证跨身份艺术细节映射。
+
+新增 `--reference-look`（仅 portrait）：约束正面轻灰背景、曝光、光照与深炭色服饰风格；用网格三角形裁切和边插值制作独立圆领衣壳与随动领边，而不是照片衣服或更换脸皮。参考造型的头发较平、非对称毛流和调整后的高光。原有衣服、头发和镜头保留可回退。仍需更逼真专业发束、独立反照率和粗糙度、太阳穴与眉眼细节；绝不声称已达到照片级匹配。实际输出 `output/photo-reference-look-v2/portrait.png`，`output/reference-real-final/portrait.png`；对照图 `output/photo-reference-look-v2/reference-comparison.png` 左图明确是虚构设计参考，中间和右图实际三维渲染。
+
+```bash
+# 继续使用前述 GNM_PYTHON 和 PYTHONPATH。
+"$GNM_PYTHON" -B scripts/head_body_correspondence.py --photo-fit assets/reference/multi-fit/00-front.npz --photo-expression-baseline --dest assets/reference/photo-body-expression.npz
+"$GNM_PYTHON" -B scripts/refine_photo_anatomy.py --source assets/reference/photo-body-expression.npz --dest assets/reference/photo-body-expression-anatomy.npz
+"$GNM_PYTHON" -B scripts/prepare_character.py --identity assets/reference/photo-body-expression-anatomy.npz --audio assets/mfa-real-corpus/speech.wav --cues output/real-aligned.json --gaze-yaw .025 --gaze-pitch -.010 --acting-style natural --blink-peak 1 --dest assets/character-reference-real-cache.npz
+# renderer 使用新的 cache、photo-map，原有两张 photo-mattes；
+# --photo-scan-detail assets/scan-identity-refined.npz --reference-look --groom-style natural 不使用旧 garment-cache。
+# --animation --start 18 --end 66 --shot portrait --size 768 --samples 24 --hair 90000
+```
+
+真实普通话录音是有许可的 Common Voice zh-CN_22099416（见上游许可和上一阶段验证），角色是虚构人物，非录音人的肖像或声音克隆。真实音频峰值对齐绑定原 WAV SHA，参考角色 142 帧源缓存，实际渲染18–65帧=48张PNG；从48 kHz PCM第36,000个采样起截取96,000采样，H.264/AAC合成全量视频解码48帧/2秒，音频解码通过。切勿据此声称音素精确重建了真人的三维面部运动。
+
+重绑定之前 CMU 真实动作的原关节旋转/根轨，用新参考表达中性网格与对应关节进行 GNM 原生蒙皮。缓存71帧、24 fps，根位移4.453936 m，脚部顶点与旧同一源运动中位差0.000068 mm、最大0.001431 mm，仅说明此次替换主要位于头部且旧数值轨迹保持，不是独立真实地面接触证明。全身渲染另验收，不将框架输出缓存当视频。新增两个圆领几何测试，24个 Python 和2个 Node 测试通过。
+
+完整经验与下一次质量门禁沉淀：[digital-human-production-playbook.md](digital-human-production-playbook.md)。
+
+全身重绑定验证后，实际连续生成源帧0–70共71张1280×720 PNG，16 spp，24 fps；H.264 全量解码71帧。仍使用上游授权的 CMU 08_03 步行动作，前后两版共享源旋转轨与根轨，服装为先前独立 CC0 衣物（不是参考近景的圆领壳），无真实接触/布料仿真保证。已验收新 `compare_visual.py` CLI 的同机位图像计数与输入哈希功能，25 个 Python + 2 个 Node 测试通过。

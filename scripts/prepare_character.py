@@ -31,9 +31,11 @@ def main():
     p.add_argument("--fps",type=int,default=24)
     p.add_argument("--gaze-yaw",type=float,default=None,help="Art-directed eye yaw in radians")
     p.add_argument("--gaze-pitch",type=float,default=0.,help="Art-directed eye pitch in radians")
+    p.add_argument("--blink-peak",type=float,default=.85,help="Peak of native normalized blink channel, [0,1]")
     p.add_argument("--acting-style",choices=("demo","natural"),default="demo")
     p.add_argument("--dest",type=Path,default=Path("assets/character-cache.npz"))
     a=p.parse_args()
+    if not 0<=a.blink_peak<=1:p.error("blink peak must be in [0,1]")
     body=checked(a.body,BODY_HASH); head=checked(a.head,HEAD_HASH); ox=checked(a.openxr,OPENXR_HASH)
     if list(head.expression_names)!=list(body.expression_names):raise RuntimeError("Face expression basis mismatch")
     converter=OpenXRToPCAConverter(head,ox)
@@ -81,7 +83,7 @@ def main():
             if k not in names: raise ValueError(f"Unknown expression: {k}")
             weights[i,names[k]]=v
         # An independently timed blink, not driven by audio loudness.
-        blink=.85*math.exp(-.5*((t-1.25)/.065)**2)
+        blink=a.blink_peak*math.exp(-.5*((t-1.25)/.065)**2)
         weights[i,names["eyes_closed_l"]]=weights[i,names["eyes_closed_r"]]=blink
         # Authored standing performance: subtle nod and right-hand presentation gesture.
         u=t/max(cues["duration"],.01)

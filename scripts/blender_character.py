@@ -90,7 +90,7 @@ def build_materials():
         fabric("Technical trousers",(.025,.075,.12)),material("Shoes",(.018,.024,.035),.64)[0],
         material("Scalp / hair root shadow",(.033,.017,.012),.64)[0]]
 
-def groom(rest,faces,selection,count,rng,brows=False,style="swept",density=None):
+def groom(rest,faces,selection,count,rng,brows=False,style="swept",density=None,reference_match=False):
     """Area-weighted barycentric scalp roots; tapered swept curves in model space."""
     tri=rest[faces[selection]]
     cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
@@ -169,6 +169,15 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept",density=None)
                 sweep[cross,1]=.55
                 length[cross]=rng.uniform(.009,.022,int(cross.sum()))
                 height[cross]=rng.uniform(.002,.006,int(cross.sum()))
+            if reference_match:
+                # Reference hairstyle: flatter crown, asymmetrically longer
+                # front-right fringe, and more pronounced guide-clump variation.
+                front_right=front*np.clip((root[:,0]+.025)/.060,0,1)*top
+                height*=.72+.10*clump
+                length*=.85+.30*front_right
+                sweep[:,2]-=.55*front_right
+                sweep[:,0]+=.32*front_right
+                length*=.84+.24*np.sin(root[:,0]*83-root[:,1]*57+root[:,2]*30)**2
     if not brows and style=="crop":
         top=np.clip((root[:,2]-1.58)/.10,0,1)
         clump=.5+.5*np.sin(root[:,0]*196+root[:,1]*125)
@@ -224,12 +233,14 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--cache",type=Path,default=Path("assets/character-cache.npz"))
     p.add_argument("--garment-cache",type=Path,help="Optional separately skinned CC0 clothing cache")
+    p.add_argument("--reference-look",action="store_true",help="Front reference-like lighting, charcoal crewneck shell; portrait only")
     p.add_argument("--shot",choices=("portrait","body"),default="portrait")
     p.add_argument("--size",type=int,default=1024)
     p.add_argument("--samples",type=int,default=96)
     p.add_argument("--hair",type=int,default=22000)
     p.add_argument("--groom-style",choices=("swept","parted","natural"),default="swept")
     p.add_argument("--cc0-skin",action="store_true",help="Optional audited CC0 diffuse projection")
+    p.add_argument("--photo-scan-detail",type=Path,help="Licensed scan high-frequency normal/height/specularity only, not color or identity")
     p.add_argument("--scan-fit",type=Path,help="Use multi-channel licensed scan shading with matching fitted identity")
     p.add_argument("--photo-fit",type=Path,help="Use the official GNM photo projection")
     p.add_argument("--photo-reference",type=Path,default=Path("assets/reference/front.png"))
@@ -246,7 +257,8 @@ def main():
     p.add_argument("--follow-root",action="store_true",help="Track horizontal GNM root displacement in body shot")
     p.add_argument("--dest",type=Path,default=Path("output/cinematic"))
     a=p.parse_args()
-    if a.photo_mattes and not a.photo_fit:p.error("--photo-mattes requires --photo-fit")
+    if a.reference_look and (a.shot!="portrait" or a.garment_cache):p.error("Reference look is portrait-only with its own crewneck shell")
+    if (a.photo_mattes or a.photo_scan_detail) and not a.photo_fit:p.error("Photo matte/detail requires --photo-fit")
     c=np.load(a.cache,allow_pickle=False)
     rest=blender_space(c["rest"]);frames=blender_space(c["verts"]);faces=c["faces"]
     material_ids=c["materials"];fps=int(c["fps"])
@@ -292,6 +304,9 @@ def main():
         from scan_material import bind_eyes
         photo_hair,photo_visibility=bind_photo(obj,c,a.photo_fit,a.photo_reference,a.photo_map,a.photo_side_fit,a.photo_side_reference,a.photo_mattes)
         bind_eyes(obj,c,dark=True)
+        if a.photo_scan_detail:
+            from scan_material import bind_scan
+            bind_scan(obj,c,a.photo_scan_detail,detail_only=True)
         # Replace front hairline where the fitted photograph provides evidence.
         th=1.545+.101*np.clip((-rest[:,1]+.06)/.20,0,1)
         zone=(abs(rest[:,2]-th)<.006)&(rest[:,1]<-.025)
@@ -325,6 +340,10 @@ def main():
     neck_center=rest[neck_anchor].mean(0)
     rng=np.random.default_rng(2026)
     hmat=hair_material(a.groom_style=="natural")
+    if a.reference_look:
+        hair_bs=next(n for n in hmat.node_tree.nodes if n.bl_idname=="ShaderNodeBsdfHairPrincipled")
+        hair_bs.inputs["Roughness"].default_value=.34
+        hair_bs.inputs["Reflection"].default_value=.32
     scalp_ids=c["scalp"]
     if a.groom_style=="natural":
         cent=rest[faces[scalp_ids]].mean(1)
@@ -364,7 +383,7 @@ def main():
         selected[front]=observed[front]
         selected &= material_ids==0
         scalp_ids=np.flatnonzero(selected)
-    g=groom(rest,faces,scalp_ids,a.hair,rng,style=a.photo_groom if a.photo_fit else a.groom_style,density=density)
+    g=groom(rest,faces,scalp_ids,a.hair,rng,style=a.photo_groom if a.photo_fit else a.groom_style,density=density,reference_match=a.reference_look)
     hair=create_hair("Scalp groom",g,hmat)
     b=groom(rest,faces,c["brows"],180 if a.photo_fit else 1100,rng,brows=True)
     eyebrow=create_hair("Eyebrow strands",b,hmat)
@@ -415,6 +434,27 @@ def main():
         bodymat=material_ids.astype(np.int32).copy();bodymat[exposed]=0
         mesh.polygons.foreach_set("material_index",bodymat)
         print("Independent CC0 clothing and shoe meshes bound",flush=True)
+    if a.reference_look:
+        from crewneck import neckline_shell,shell_pose,neck_trim_indices,neck_trim_pose
+        edge,t,gf=neckline_shell(rest,faces,material_ids)
+        gr=shell_pose(rest,edge,t,gf);gv=np.stack([shell_pose(fr,edge,t,gf) for fr in frames])
+        gm=bpy.data.meshes.new("Reference crewneck fitted shell");gm.from_pydata(gr.tolist(),[],gf.tolist());gm.update()
+        go=bpy.data.objects.new("Charcoal knit crewneck",gm);bpy.context.collection.objects.link(go)
+        attr=gm.attributes.new(name="rest_position",type="FLOAT_VECTOR",domain="POINT");attr.data.foreach_set("vector",gr.ravel())
+        gm.polygons.foreach_set("use_smooth",np.ones(len(gf),bool));gm.materials.append(fabric("Charcoal knit",(.035,.031,.029)))
+        go.modifiers.new("Knit thickness","SOLIDIFY").thickness=.0013
+        garments.append((gm,gv));collar.hide_render=True
+        ring=neck_trim_indices(gr,edge,t);n=len(ring)
+        tr=neck_trim_pose(gr,ring);tv=np.stack([neck_trim_pose(fr,ring) for fr in gv]);tf=[(i,(i+1)%n,(i+1)%n+n,i+n) for i in range(n)]
+        tm=bpy.data.meshes.new("Knit neckline band");tm.from_pydata(tr.tolist(),[],tf);tm.update()
+        to=bpy.data.objects.new("Crewneck binding",tm);bpy.context.collection.objects.link(to)
+        ra=tm.attributes.new(name="rest_position",type="FLOAT_VECTOR",domain="POINT");ra.data.foreach_set("vector",tr.ravel())
+        tm.polygons.foreach_set("use_smooth",np.ones(n,bool));tm.materials.append(fabric("Ribbed dark knit collar",(.024,.022,.020)))
+        to.modifiers.new("Trim thickness","SOLIDIFY").thickness=.0008;garments.append((tm,tv))
+        mesh.attributes["collar_weight"].data.foreach_set("value",np.zeros(len(rest),np.float32))
+        centroid=rest[faces].mean(1);above=(material_ids==10)&(centroid[:,2]>1.455+.18*centroid[:,1])
+        bodymat=material_ids.copy();bodymat[above]=0;mesh.polygons.foreach_set("material_index",bodymat.astype(np.int32))
+        print(f"Reference crewneck shell: {len(gr)} vertices, {len(gf)} triangles; no cloth dynamics",flush=True)
     # Studio floor; costume is intentionally fully clothed and the shot stays non-explicit.
     floor_z=min(-.009, min(float(v[...,2].min()) for _,v in garments)-.003) if garments else -.009
     profile=[(-30,floor_z),(1.6,floor_z),(1.95,.022),(2.23,.13),(2.47,.35),(2.64,.72),(2.7,1.1),(2.7,8)]
@@ -441,6 +481,17 @@ def main():
         scene.camera.data.dof.focus_distance=(focus-scene.camera.location).length
         scene.camera.data.dof.aperture_fstop=8
         scene.camera.data.lens=88
+    if a.reference_look:
+        # Match neutral reference camera and restrained photographic lighting.
+        scene.camera.location=(0,-.94,1.61);focus=Vector((0,-.025,1.575))
+        scene.camera.rotation_euler=(focus-scene.camera.location).to_track_quat("-Z","Y").to_euler()
+        scene.camera.data.dof.use_dof=False;scene.camera.data.lens=82
+        bpy.data.lights["Softbox key"].energy=25;bpy.data.lights["Softbox key"].color=(1,.96,.91)
+        bpy.data.lights["Softbox fill"].energy=7;bpy.data.lights["Softbox fill"].color=(.91,.95,1)
+        bpy.data.lights["Hair rim"].energy=2.5
+        bg=floor.data.materials[0].node_tree.nodes.get("Principled BSDF")
+        bg.inputs["Base Color"].default_value=(.22,.21,.20,1)
+        bg.inputs["Emission Color"].default_value=(.22,.21,.20,1);bg.inputs["Emission Strength"].default_value=.6
     if a.shot=="portrait" and a.widescreen:scene.camera.data.lens=43
     root_track=None
     if a.follow_root:
@@ -451,7 +502,8 @@ def main():
         scene.camera.data.lens=43
     follow=[(o,o.location.copy()) for o in scene.objects if o.type in {"CAMERA","LIGHT"}]
     scene.view_settings.view_transform="AgX"
-    scene.view_settings.exposure=-.45
+    scene.view_settings.exposure=-.8 if a.reference_look else -.45
+    if a.reference_look:scene.view_settings.look="AgX - Medium High Contrast"
     stable=np.unique(faces[c["scalp"]].ravel())[::4];base=rest[stable]-rest[stable].mean(0)
     correction=None
     if a.photo_fit:

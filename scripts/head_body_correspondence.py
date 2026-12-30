@@ -49,7 +49,7 @@ def correspondence(body,head):
         raise ValueError("Triangle isomorphism proof failed")
     return ids[m]
 
-def fit_identity(body,head,mapping,photo_identity):
+def fit_identity(body,head,mapping,photo_identity,photo_expression=None):
     # Exact correspondences transfer the photo-fit Head's neutral displacement
     # rather than copying unrelated Head and Body face PCA coefficients by name.
     delta=head(identity=photo_identity)-head.template_vertex_positions
@@ -81,6 +81,12 @@ def fit_identity(body,head,mapping,photo_identity):
         identity[face_indices]=0.
     base=body(identity=identity)
     source_neutral=head(identity=photo_identity)
+    if photo_expression is not None:
+        if photo_expression.shape!=(head.expression_dim,) or not np.isfinite(photo_expression).all():raise ValueError("Invalid fitted expression baseline")
+        fitted=head(identity=photo_identity,expression=photo_expression)
+        expression_delta=fitted-source_neutral
+        if np.max(np.linalg.norm(expression_delta,axis=1))>.015:raise ValueError("Fitted reference expression is not a small neutral-like displacement")
+        source_neutral=fitted
     # Similarity of the two *template* anatomies, not a free world offset.
     src=head.template_vertex_positions[skin];dst=body.template_vertex_positions[mapping[skin]]
     a0=src.mean(0);b0=dst.mean(0);ac=src-a0;bc=dst-b0
@@ -131,6 +137,9 @@ def fit_identity(body,head,mapping,photo_identity):
             "max_eye_anchor_shift_mm":float(np.linalg.norm(joint_residual,axis=1).max()*1000),
             "nonzero_triangular_area_fraction":float(np.mean(area>1e-12)),
             "seam_vertices":len(seam),"seam_residual_max_mm":float(np.linalg.norm(residual[seam],axis=1).max()*1000) if seam else 0.,"scope":"Exact head correspondence, geodesic neck fade, neutral surface transfer only; no certified collision or physical scan"}
+    if photo_expression is not None:
+        report["fitted_expression_baseline_max_mm"]=float(np.max(np.linalg.norm(expression_delta,axis=1))*1000)
+        report["scope"]="Exact head correspondence with fitted reference expression reposed as neutral baseline; independent animated expression deltas, no scan accuracy claim"
     return identity,residual,joint_residual,report
 
 def main():
@@ -138,6 +147,7 @@ def main():
     p.add_argument("--body",type=Path,default=Path("assets/models/gnm_body.npz"))
     p.add_argument("--head",type=Path,default=Path.home()/".cache/gnm/models/v4_0/gnm_head.npz")
     p.add_argument("--photo-fit",type=Path)
+    p.add_argument("--photo-expression-baseline",action="store_true")
     p.add_argument("--dest",type=Path,default=Path("assets/reference/head-body-map.npz"))
     a=p.parse_args()
     body,head=checked(a.body,BODY_HASH),checked(a.head,HEAD_HASH)
@@ -145,7 +155,7 @@ def main():
     out={"head_to_body":mapping,"model_sha256":np.array(BODY_HASH),"head_sha256":np.array(HEAD_HASH)}
     report={"mapped_vertices":len(mapping),"exact_triangle_sets":len(head.triangles)}
     if a.photo_fit:
-        photo=np.load(a.photo_fit,allow_pickle=False);identity,residual,joint_residual,extra=fit_identity(body,head,mapping,photo["identity"])
+        photo=np.load(a.photo_fit,allow_pickle=False);identity,residual,joint_residual,extra=fit_identity(body,head,mapping,photo["identity"],photo["expression"] if a.photo_expression_baseline else None)
         out.update(identity=identity,bind_residual=residual,joint_residual=joint_residual);report.update(extra)
     a.dest.parent.mkdir(parents=True,exist_ok=True)
     np.savez_compressed(a.dest,**out);a.dest.with_suffix(".json").write_text(json.dumps(report,indent=2)+"\n")
