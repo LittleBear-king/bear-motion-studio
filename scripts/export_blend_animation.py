@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 import bpy
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 from blender_character import blender_space
 
 def rigid_transform(source,target):
@@ -23,6 +23,8 @@ def main():
     p.add_argument("--cache",type=Path,default=Path("assets/character-zh-cache.npz"))
     p.add_argument("--source-frame",type=int,default=54)
     p.add_argument("--audio",type=Path,default=Path("output/kokoro.wav"))
+    p.add_argument("--no-audio",action="store_true")
+    p.add_argument("--follow-root",action="store_true")
     p.add_argument("--dest",type=Path,default=Path("output/cinematic-zh-check/body-animation.blend"))
     a=p.parse_args()
     c=np.load(a.cache,allow_pickle=False);v=blender_space(c["verts"]);rest=blender_space(c["rest"])
@@ -55,7 +57,17 @@ def main():
             for prop in ("location","rotation_quaternion","scale"):
                 node.keyframe_insert(data_path=prop,frame=i+1)
     scene=bpy.context.scene;scene.frame_start=1;scene.frame_end=n;scene.render.fps=fps
-    if a.audio.is_file():
+    if a.follow_root:
+        if "translation" not in c:raise ValueError("Camera root tracking needs a translation cache")
+        track=blender_space(c["translation"]).copy();track[:,2]=0
+        track-=track[a.source_frame]
+        for node in scene.objects:
+            if node.type not in {"CAMERA","LIGHT"}:continue
+            initial=node.location.copy()
+            for i,delta in enumerate(track):
+                node.location=initial+Vector(delta)
+                node.keyframe_insert(data_path="location",frame=i+1)
+    if not a.no_audio and a.audio.is_file():
         seq=scene.sequence_editor_create()
         data=getattr(seq,"strips",None)
         if data is None:data=seq.sequences

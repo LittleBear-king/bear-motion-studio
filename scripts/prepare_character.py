@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import math
+import wave
 from pathlib import Path
 import numpy as np
 from gnm.shape import gnm_numpy
@@ -25,13 +26,31 @@ def main():
     p.add_argument("--head",type=Path,default=Path.home()/".cache/gnm/models/v4_0/gnm_head.npz")
     p.add_argument("--openxr",type=Path,default=Path.home()/".cache/gnm/models/v4_0/gnm_openxr_head.npz")
     p.add_argument("--cues",type=Path,default=Path("output/speech.json"))
+    p.add_argument("--audio",type=Path,help="Required when cue file binds exact WAV by SHA256")
     p.add_argument("--fps",type=int,default=24)
     p.add_argument("--dest",type=Path,default=Path("assets/character-cache.npz"))
     a=p.parse_args()
     body=checked(a.body,BODY_HASH); head=checked(a.head,HEAD_HASH); ox=checked(a.openxr,OPENXR_HASH)
     if list(head.expression_names)!=list(body.expression_names):raise RuntimeError("Face expression basis mismatch")
     converter=OpenXRToPCAConverter(head,ox)
-    cues=json.loads(a.cues.read_text()); nframes=math.ceil(cues["duration"]*a.fps)
+    cues=json.loads(a.cues.read_text())
+    if not math.isfinite(cues["duration"]) or cues["duration"]<=0 or a.fps<=0:
+        raise ValueError("Invalid duration or fps")
+    prev=-1.
+    for event in cues["events"]:
+        ms=event["ms"]
+        if not math.isfinite(ms) or ms<prev or ms<0 or ms>1000*cues["duration"]+1 or not isinstance(event["phone"],str):
+            raise ValueError("Invalid cue time or phone label")
+        prev=ms
+    if "audio_sha256" in cues and a.audio is None:
+        raise ValueError("Hash-bound cues require --audio")
+    if a.audio is not None:
+        if "audio_sha256" in cues and hashlib.sha256(a.audio.read_bytes()).hexdigest()!=cues["audio_sha256"]:
+            raise ValueError("Cue/WAV hash mismatch")
+        with wave.open(str(a.audio),"rb") as w:
+            if abs(w.getnframes()/w.getframerate()-cues["duration"])>.001:
+                raise ValueError("Cue/WAV duration mismatch")
+    nframes=math.ceil(cues["duration"]*a.fps)
     names={n:i for i,n in enumerate(ox.expression_names)}
     j={n:i for i,n in enumerate(body.joint_names)}
     weights=np.zeros((nframes,ox.expression_dim),np.float32)
@@ -94,7 +113,7 @@ def main():
     if not np.any(scalp):raise RuntimeError("Empty scalp")
     a.dest.parent.mkdir(parents=True,exist_ok=True)
     np.savez_compressed(a.dest,verts=verts,rest=rest,faces=faces,materials=ids,material_names=np.array(MATERIALS),scalp=np.flatnonzero(scalp),scalp_weight=scalp_weight,collar_weight=collar_weight,brows=brows,weights=weights,rotation=bone,fps=np.array(a.fps),times=ts,head_indices=body.vertex_group_indices("head"))
-    report={"vertices":len(rest),"triangles":len(faces),"joints":body.num_joints,"frames":nframes,"fps":a.fps,"audio_seconds":cues["duration"],"scalp_triangles":int(scalp.sum()),"expression_channels":ox.expression_dim,"scope":"synthetic average GNM body, authored standing gesture, art-directed viseme weights from synthesized PCM engine timestamps; no real-person reconstruction or mocap"}
+    report={"vertices":len(rest),"triangles":len(faces),"joints":body.num_joints,"frames":nframes,"fps":a.fps,"audio_seconds":cues["duration"],"scalp_triangles":int(scalp.sum()),"expression_channels":ox.expression_dim,"scope":"synthetic average GNM body, authored standing gesture, art-directed viseme weights from supplied cue times; no real-person reconstruction or mocap"}
     a.dest.with_suffix(".json").write_text(json.dumps(report,indent=2)+"\n")
     print(json.dumps(report))
 if __name__=="__main__":main()

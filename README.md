@@ -154,3 +154,71 @@ PYTHONPATH="$PWD/assets/vendor/GNM" "${GNM_PYTHON:-$HOME/Work/gnm/GNM/.venv/bin/
 GNM Body 官方三角面角点 UV 包含多个 UDIM 区块。当前皮肤材质需要 1001、1002、1004；校验三角面顺序和所有所需贴图，缺失则拒绝输出，不能把其他人体模板的贴图直接套用。法线、粗糙度采用非颜色空间；贴图覆盖基础色，保留区域着色及微凸纹。当前只用合成色图验证了这条接口，不是扫描材质成品。
 
 详见 [本机中文人物制作验收](docs/verification-cinematic.md)。
+
+## 第三阶段：真实动作轨、脚底接触清理和外部音素对齐接口
+
+先下载三份明确授权的演示源资产（不把二进制素材提交到本仓库）：
+
+```bash
+./scripts/fetch_demo_assets.sh
+# 已有本机 GNM 环境，使用其中的 NumPy/SciPy。
+GNM_PYTHON="${GNM_PYTHON:-$HOME/Work/gnm/GNM/.venv/bin/python}"
+PYTHONPATH="$PWD/assets/vendor/GNM" "$GNM_PYTHON" -B scripts/retarget_bvh.py \
+  --bvh assets/mocap/08_03.bvh --contact-cleanup
+.blender-venv/bin/python -B scripts/blender_character.py \
+  --cache assets/mocap-cache.npz --shot body --follow-root \
+  --size 1280 --samples 32 --hair 22000 --animation --dest output/mocap-walk/frames
+ffmpeg -framerate 24 -i output/mocap-walk/frames/frame_%04d.png \
+  -c:v libx264 -pix_fmt yuv420p -movflags +faststart output/mocap-walk/walk.mp4
+```
+
+原始 CMU 08_03 是 120Hz 人类步行动捕，第一帧由转换者添加为校准姿态，不是采集帧。重定向解析 BVH 通道顺序，22 个命名关节映射到 GNM，四元数 Slerp 重采样，使用腿长比例转换源位移，保持无手指数据的关节中立。启发式低速近地接触区间内用两骨动画 IK 和骨盆高度修整减少滑动；**无实际接触标签，不是物理仿真**。根节点移动约 4.45m，镜头可跟随水平位移。
+
+### 不破坏原场景的皮肤与发型实验
+
+```bash
+.blender-venv/bin/python -B scripts/blender_character.py \
+  --cache assets/character-zh-cache.npz --shot portrait --size 640 \
+  --samples 24 --hair 90000 --groom-style parted --frame 54 \
+  --dest output/groom-parted-check
+.blender-venv/bin/python -B scripts/apply_cc0_skin.py \
+  --scene output/groom-parted-check/portrait.blend \
+  --dest output/cc0-skin-parted/portrait.blend --size 1200 --samples 64
+```
+
+采用有明确 CC0 许可的 MakeHuman 示例漫反射纹理，实际近邻曲面 UV 投影到 GNM 头部，保留几何、程序材质、眼球口腔材质、SSS 和微凸纹。因原始两个模板脸部比例不同，眼眶与唇周采用原生语义区域保护及过渡带，并限制混合权重。纹理文件本身只有 1024 像素，不是扫描级 PBR，不应宣称身份还原。另有 90,000 根原生曲线分缝/发束变化与少量飞散发丝的可选程序毛发；没有动态梳理求解或布料仿真。
+
+### 外部录音对齐接口
+
+外部音频与文本由用户持有并合法使用；本接口只读本地 WAV 与 Praat 长格式 TextGrid，不会发送媒体到第三方服务。对齐结果须来自独立工具，以下命令只是接入结果：
+
+```bash
+python3 -B scripts/textgrid_cues.py --audio output/kokoro.wav \
+  --textgrid output/kokoro-aligned.TextGrid --dest output/kokoro-aligned.json
+PYTHONPATH="$PWD/assets/vendor/GNM" "$GNM_PYTHON" -B scripts/prepare_character.py \
+  --audio output/kokoro.wav --cues output/kokoro-aligned.json \
+  --dest assets/character-aligned-cache.npz
+```
+
+TextGrid 必须含单一 phones IntervalTier，或使用 --tier 明确指定。时间和 WAV 绑定 SHA-256；拒绝重叠、不合法时刻、超出 PCM 以及音频内容不匹配的数据。IPA 视素映射仍是编辑初值，不是测得的人脸运动。MFA 使用 CC BY 4.0 普通话声学模型与词典，Audio2Face 权重需另行核对并由用户履行许可。
+
+来源与验收见 [第三阶段验证](docs/verification-mocap.md)。
+
+### MFA 本机强制对齐（已运行）
+
+Tree 已安装隔离的 MFA 3.3.10 和普通话声学模型/词典，不必重复安装。新录音请放进不同的语料目录，WAV 与 UTF-8 .lab 同名，文本分词应与词典覆盖一致。
+
+```bash
+export MAMBA_ROOT_PREFIX="$PWD/assets/mfa-root" MFA_ROOT_DIR="$PWD/assets/mfa-data"
+MAMBA="$PWD/assets/tools/bin/micromamba"
+# 同一录音的 .wav 与 .lab 放在 corpus 目录。
+"$MAMBA" run -p "$PWD/assets/mfa-env" mfa align --no_tokenization \
+  --output_format long_textgrid -j 1 output/mfa-corpus mandarin_china_mfa \
+  mandarin_mfa output/mfa-result
+./scripts/run-aligned.sh
+# 另一份合法真人录音：
+AUDIO=assets/mfa-real-corpus/speech.wav GRID=output/mfa-real-result/speech.TextGrid \
+  OUT=output/cinematic-real SIZE=960 SAMPLES=16 HAIR=32000 ./scripts/run-aligned.sh
+```
+
+首次部署可根据 [MFA官方安装](https://montreal-forced-aligner.readthedocs.io/en/v3.3.10/installation.html) 在独立项目环境中执行 conda-forge 安装，并用 `mfa model download acoustic mandarin_mfa` / `mfa model download dictionary mandarin_china_mfa` 下载 CC BY 4.0 模型。Tree 已验证的是目录批处理对齐路径（单文件入口有上游兼容问题）。输入文件内容与对齐结果须对应；使用相同 WAV 重算和抽取几何间距是独立的两个验收环节，时长相等不证明嘴唇准确。动画与毛发、皮肤仍须单独做艺术验收。
