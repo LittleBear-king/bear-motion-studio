@@ -1,0 +1,14 @@
+node_modules/
+.venv/
+output/
+assets/*
+!assets/.gitkeep
+public/*.mp4
+public/*.png
+public/*.obj
+public/*.glb
+.cache/
+__pycache__/
+.env*
+*.npz
+*.blend1
