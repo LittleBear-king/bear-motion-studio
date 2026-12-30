@@ -4,6 +4,8 @@ Source is an original generated fictional actor reference. It includes baked
 lighting; this is an assisted art projection, not recovery of measured albedo.
 """
 import hashlib
+import json
+from hairline import polygon_matte
 from pathlib import Path
 import bpy
 import numpy as np
@@ -32,7 +34,7 @@ def raster_depth(projected,depth,faces,width,height):
 def linear_srgb(x):
     return np.where(x<=.04045,x/12.92,((x+.055)/1.055)**2.4)
 
-def view_data(cache,fit_path,reference,h2b):
+def view_data(cache,fit_path,reference,h2b,mattes=None):
     fit=np.load(fit_path,allow_pickle=False)
     if hashlib.sha256(reference.read_bytes()).hexdigest()!=str(fit["image_sha256"]):
         raise ValueError("Photo reference / fit byte mismatch")
@@ -85,12 +87,23 @@ def view_data(cache,fit_path,reference,h2b):
     confidence[h2b]=skinstrength*np.clip((y_rest-1.432)/.046,0,1)*head_skin_fade
     hair=np.zeros(len(r),np.float32);hair[h2b]=hair_pixel.astype(np.float32)*np.clip((cos+.08)/.35,0,1)
     observed=np.zeros(len(r),np.float32);observed[h2b]=strength
+    mask=None
+    if mattes is not None:
+        source_id=str(fit["image_sha256"])
+        art=mattes.get(source_id)
+        if art is None or art["size"]!=[width,height]:raise ValueError("Missing exact image-bound skin matte")
+        matte=polygon_matte(width,height,art["polygon"],art["feather"])
+        for poly in art.get("extras",[]):matte=np.maximum(matte,polygon_matte(width,height,poly,9))
+        mask=bpy.data.images.new("Artist skin matte "+reference.name,width,height,alpha=True,float_buffer=True)
+        mask.colorspace_settings.name="Non-Color"
+        rgba=np.ones((height,width,4),np.float32);rgba[:,:,:3]=matte[::-1,:,None]
+        mask.pixels.foreach_set(rgba.ravel());mask.pack()
     image.pack()
     report={"source_visible_vertices":int(vis.sum()),"texture_blend_vertices":int(np.count_nonzero(confidence)),
             "hairline_reference_vertices":int(np.count_nonzero(hair))}
-    return photo_uv,confidence,hair,observed,image,report
+    return photo_uv,confidence,hair,observed,image,mask,report
 
-def bind_photo(obj,cache,fit_path,reference,map_path,side_fit=None,side_reference=None):
+def bind_photo(obj,cache,fit_path,reference,map_path,side_fit=None,side_reference=None,matte_file=None):
     mapping=np.load(map_path,allow_pickle=False);fit=np.load(fit_path,allow_pickle=False)
     if not np.allclose(mapping["identity"],cache["identity"],atol=1e-7):
         raise ValueError("Photo/body identity mismatch")
@@ -101,31 +114,39 @@ def bind_photo(obj,cache,fit_path,reference,map_path,side_fit=None,side_referenc
     headfaces=b2h[f];subset=np.all(headfaces>=0,axis=1)
     if set(map(tuple,np.sort(headfaces[subset],axis=1)))!=set(map(tuple,np.sort(fit["faces"],axis=1))):
         raise ValueError("Head topology mismatch")
-    front=view_data(cache,fit_path,reference,h2b)
-    uv1,c1,hair,observed,image1,report1=front
+    mattes=json.loads(matte_file.read_text())["views"] if matte_file else None
+    front=view_data(cache,fit_path,reference,h2b,mattes)
+    uv1,c1,hair,observed,image1,mask1,report1=front
     side=None
     if side_fit is not None:
         if side_reference is None:raise ValueError("Side photo required")
         sf=np.load(side_fit,allow_pickle=False)
         if not np.array_equal(sf["identity"],fit["identity"]):
             raise ValueError("Front and side must have exactly the same shared identity")
-        side=view_data(cache,side_fit,side_reference,h2b)
-        uv2,c2,_,_,image2,report2=side
+        side=view_data(cache,side_fit,side_reference,h2b,mattes)
+        uv2,c2,_,_,image2,mask2,report2=side
         # Prefer the frontal source on its visible surface; smoothly fill
         # lateral areas from the side view. Confidence remains bounded.
         w2=c2*np.power(1-c1,1.25)
         coverage=np.clip(c1+w2,0,1)
         ratio=w2/np.maximum(c1+w2,1e-8)
     else:
-        coverage=c1;ratio=np.zeros_like(c1)
+        coverage=c1;ratio=np.zeros_like(c1);w2=np.zeros_like(c1)
     uv=mesh.uv_layers.new(name="ReferencePhotoFront");uv.data.foreach_set("uv",uv1[f].ravel())
     if side is not None:
         uvside=mesh.uv_layers.new(name="ReferencePhotoSide");uvside.data.foreach_set("uv",uv2[f].ravel())
     attr=mesh.attributes.new(name="photo_confidence",type="FLOAT",domain="POINT");attr.data.foreach_set("value",coverage)
     sr=mesh.attributes.new(name="photo_side_ratio",type="FLOAT",domain="POINT");sr.data.foreach_set("value",ratio)
+    for name,values in (("photo_front_weight",c1),("photo_side_weight",w2)):
+        a=mesh.attributes.new(name=name,type="FLOAT",domain="POINT");a.data.foreach_set("value",values)
     m=mesh.materials[0];tree=m.node_tree;n=tree.nodes;l=tree.links
     ramp=next(x for x in n if x.bl_idname=="ShaderNodeValToRGB")
     ramp.color_ramp.elements[0].color=(.31,.17,.11,1);ramp.color_ramp.elements[1].color=(.42,.245,.17,1)
+    if mattes is not None:
+        # Art-directed fallback near excluded photo hair: central frontal skin
+        # linear RGB medians ~(.60,.38,.29); retain mild procedural variation.
+        ramp.color_ramp.elements[0].color=(.47,.28,.21,1)
+        ramp.color_ramp.elements[1].color=(.62,.37,.28,1)
     link=next(x for x in l if x.from_node==ramp);dest=link.to_socket;l.remove(link)
     def image_nodes(mat,mult):
         nodes=mat.node_tree.nodes;links=mat.node_tree.links
@@ -134,6 +155,23 @@ def bind_photo(obj,cache,fit_path,reference,map_path,side_fit=None,side_referenc
             tex=nodes.new("ShaderNodeTexImage");tex.image=img;tex.extension="CLIP"
             links.new(coord.outputs["UV"],tex.inputs["Vector"]);return tex.outputs["Color"]
         col=sample("ReferencePhotoFront",image1)
+        if mattes is not None:
+            def math(op,a,b):
+                q=nodes.new("ShaderNodeMath");q.operation=op
+                links.new(a,q.inputs[0])
+                if isinstance(b,(int,float)):q.inputs[1].default_value=b
+                else:links.new(b,q.inputs[1])
+                return q.outputs[0]
+            def weight(name,uv,mask):
+                attr=nodes.new("ShaderNodeAttribute");attr.attribute_name=name
+                return math("MULTIPLY",attr.outputs["Fac"],sample(uv,mask))
+            wf=weight("photo_front_weight","ReferencePhotoFront",mask1)
+            total=wf
+            if side is not None:
+                ws=weight("photo_side_weight","ReferencePhotoSide",mask2)
+                total=math("ADD",wf,ws);ratio=math("DIVIDE",ws,math("MAXIMUM",total,1e-6))
+                blend=nodes.new("ShaderNodeMixRGB");links.new(ratio,blend.inputs[0]);links.new(col,blend.inputs[1]);links.new(sample("ReferencePhotoSide",image2),blend.inputs[2]);col=blend.outputs[0]
+            return col,math("MULTIPLY",math("MINIMUM",total,1),mult)
         if side is not None:
             sec=sample("ReferencePhotoSide",image2)
             blend=nodes.new("ShaderNodeMixRGB");a=nodes.new("ShaderNodeAttribute");a.attribute_name="photo_side_ratio"

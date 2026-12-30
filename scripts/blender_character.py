@@ -90,12 +90,13 @@ def build_materials():
         fabric("Technical trousers",(.025,.075,.12)),material("Shoes",(.018,.024,.035),.64)[0],
         material("Scalp / hair root shadow",(.033,.017,.012),.64)[0]]
 
-def groom(rest,faces,selection,count,rng,brows=False,style="swept"):
+def groom(rest,faces,selection,count,rng,brows=False,style="swept",density=None):
     """Area-weighted barycentric scalp roots; tapered swept curves in model space."""
     tri=rest[faces[selection]]
     cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
     area=np.linalg.norm(cross,axis=1)
-    chosen=rng.choice(len(tri),size=count,p=area/area.sum())
+    distribution=area if density is None else area*density[faces[selection]].mean(1)
+    chosen=rng.choice(len(tri),size=count,p=distribution/distribution.sum())
     face_ids=faces[selection[chosen]]
     uv=rng.random((count,2));q=np.sqrt(uv[:,0]);w=np.stack((1-q,q*(1-uv[:,1]),q*uv[:,1]),axis=1)
     root=np.sum(rest[face_ids]*w[:,:,None],axis=1)
@@ -155,6 +156,10 @@ def groom(rest,faces,selection,count,rng,brows=False,style="swept"):
         sweep+=rng.normal(0,.24,(count,3))
         length=rng.uniform(.004,.010,count)+top*(.006+.018*clump)*rng.uniform(.7,1.18,count)
         height=.0005+top*(.003+.006*clump)
+    if density is not None:
+        edge=np.sum(density[face_ids]*w,axis=1)
+        length*=.34+.66*edge
+        height*=.42+.58*edge
     tangent=sweep-norm*np.sum(sweep*norm,axis=1)[:,None]
     tangent/=np.maximum(np.linalg.norm(tangent,axis=1)[:,None],1e-7)
     s=np.linspace(0,1,13 if style in {"natural","reference","crop"} and not brows else 11 if style=="parted" and not brows else 7)[None,:,None]
@@ -209,6 +214,7 @@ def main():
     p.add_argument("--photo-map",type=Path,default=Path("assets/reference/photo-body-identity.npz"))
     p.add_argument("--photo-side-fit",type=Path)
     p.add_argument("--photo-side-reference",type=Path)
+    p.add_argument("--photo-mattes",type=Path,help="Image-hash-bound authored skin polygons and coherent scalp roots")
     p.add_argument("--photo-groom",choices=("reference","crop"),default="reference")
     p.add_argument("--frame",type=int,default=14)
     p.add_argument("--animation",action="store_true")
@@ -218,6 +224,7 @@ def main():
     p.add_argument("--follow-root",action="store_true",help="Track horizontal GNM root displacement in body shot")
     p.add_argument("--dest",type=Path,default=Path("output/cinematic"))
     a=p.parse_args()
+    if a.photo_mattes and not a.photo_fit:p.error("--photo-mattes requires --photo-fit")
     c=np.load(a.cache,allow_pickle=False)
     rest=blender_space(c["rest"]);frames=blender_space(c["verts"]);faces=c["faces"]
     material_ids=c["materials"];fps=int(c["fps"])
@@ -261,7 +268,7 @@ def main():
     if a.photo_fit:
         from photo_material import bind_photo
         from scan_material import bind_eyes
-        photo_hair,photo_visibility=bind_photo(obj,c,a.photo_fit,a.photo_reference,a.photo_map,a.photo_side_fit,a.photo_side_reference)
+        photo_hair,photo_visibility=bind_photo(obj,c,a.photo_fit,a.photo_reference,a.photo_map,a.photo_side_fit,a.photo_side_reference,a.photo_mattes)
         bind_eyes(obj,c,dark=True)
         # Replace front hairline where the fitted photograph provides evidence.
         th=1.545+.101*np.clip((-rest[:,1]+.06)/.20,0,1)
@@ -308,7 +315,16 @@ def main():
         for mat in mesh.materials:
             if mat.name in {"Tech jacket","Technical trousers"}:
                 mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value=(.020,.025,.039,1)
-    if photo_hair is not None:
+    density=None
+    if a.photo_mattes:
+        from hairline import scalp_density
+        density=scalp_density(rest)
+        # Keep native scalp/ear region; both root probability and tint use the same field.
+        valid=np.zeros(len(rest),bool);valid[np.unique(faces[c["scalp"]])]=True
+        density*=valid
+        scalp_ids=c["scalp"][density[faces[c["scalp"]]].mean(1)>.005]
+        mesh.attributes["scalp_weight"].data.foreach_set("value",(.38*density).astype(np.float32))
+    elif photo_hair is not None:
         selected=np.zeros(len(faces),bool);selected[scalp_ids]=True
         center=rest[faces].mean(1)
         threshold=1.545+.101*np.clip((-center[:,1]+.06)/.20,0,1)
@@ -318,7 +334,7 @@ def main():
         selected[front]=observed[front]
         selected &= material_ids==0
         scalp_ids=np.flatnonzero(selected)
-    g=groom(rest,faces,scalp_ids,a.hair,rng,style=a.photo_groom if a.photo_fit else a.groom_style)
+    g=groom(rest,faces,scalp_ids,a.hair,rng,style=a.photo_groom if a.photo_fit else a.groom_style,density=density)
     hair=create_hair("Scalp groom",g,hmat)
     b=groom(rest,faces,c["brows"],180 if a.photo_fit else 1100,rng,brows=True)
     eyebrow=create_hair("Eyebrow strands",b,hmat)
